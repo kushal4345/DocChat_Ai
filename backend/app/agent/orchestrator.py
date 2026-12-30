@@ -1,0 +1,799 @@
+"""
+===============================================================================
+AGENTIC RAG STATE-MACHINE ORCHESTRATOR (ReAct + CRAG + Self-RAG + Streaming)
+===============================================================================
+RAG Learning Note:
+This is the central brain connecting EVERY RAG concept in DocChat AI into one
+explicit, auditable, non-black-box state machine:
+
+  USER QUERY
+      │
+      ▼
+  [1] Guardrail Check       -> Block direct prompt-injection attempts
+      │
+      ▼
+  [2] Semantic Cache Lookup -> Cosine >= 0.95 & same corpus_version? Instant hit!
+      │
+      ▼
+  [3] Adaptive Router       -> Classify intent:
+      ├── direct_answer     -> Respond without unnecessary retrieval
+      ├── summarize_doc     -> Invoke Map-Reduce / Query-Focused Summarizer tool
+      ├── compare_docs      -> Balanced per-document Hybrid Search + Synthesis
+      └── simple_rag / multi_hop_rag:
+            │
+            ▼
+        [4] Query Transform -> Conversational Rewrite + Multi-Query / Decompose / HyDE
+            │
+            ▼
+        [5] Iterative CRAG Loop (bounded by `max_agent_iterations`):
+            ├── Hybrid Search (Dense Qdrant + Sparse BM25 + Weighted RRF)
+            ├── Cross-Encoder Reranking (FlashRank / LLM / Lexical) + MMR
+            └── CRAG Relevance Grader:
+                └── Weak evidence? -> Refine/Step-Back query & RE-RETRIEVE!
+            │
+            ▼
+        [6] Context Engineering -> Parent-Child Expansion + Compression +
+                                   Lost-in-the-Middle Reordering + Token Budget
+            │
+            ▼
+        [7] Grounded Generation -> Stream tokens with strict `[1]`, `[2]` citations
+            │
+            ▼
+        [8] Self-RAG Verifier   -> Check Faithfulness & Usefulness:
+            └── Hallucination found? -> Strict Grounded Regeneration!
+            │
+            ▼
+        [9] Persist Memory, Update Semantic Cache, Record Telemetry Trace!
+
+Every single step emits a live `AgentStep` event via `on_step` so the frontend
+can animate the entire RAG pipeline in real time!
+===============================================================================
+"""
+
+from __future__ import annotations
+
+from collections.abc import Awaitable, Callable
+from typing import Any
+
+from app.agent.citations import (
+    GROUNDED_RAG_SYSTEM_PROMPT,
+    build_rag_generation_prompt,
+    sanitize_and_build_citations,
+)
+from app.agent.grader import CRAGGrader, SelfRAGVerifier
+from app.agent.router import QueryRouter
+from app.agent.tools import AgentToolbelt
+from app.core.config import Settings
+from app.core.logging import get_logger, measure_ms
+from app.core.tokens import count_tokens
+from app.guardrails.security import scan_prompt_injection
+from app.guardrails.semantic_cache import SemanticCache
+from app.models.schemas import (
+    AgentStep,
+    ChatRequest,
+    ChatResponse,
+    Citation,
+    RetrievedChunk,
+    RouteType,
+    VerificationResult,
+)
+from app.providers.base import LLMProvider
+from app.retrieval.context_builder import ContextBuilder
+from app.retrieval.query_transform import QueryTransformer
+from app.storage.sqlite_store import SQLiteStore
+
+logger = get_logger(__name__)
+
+StepCallback = Callable[[AgentStep], Awaitable[None]]
+TokenCallback = Callable[[str], Awaitable[None]]
+
+
+class AgenticRAGOrchestrator:
+    """Transparent, production-grade Agentic RAG orchestrator with live tracing."""
+
+    def __init__(
+        self,
+        *,
+        settings: Settings,
+        llm: LLMProvider,
+        sqlite_store: SQLiteStore,
+        semantic_cache: SemanticCache,
+        router: QueryRouter,
+        query_transformer: QueryTransformer,
+        toolbelt: AgentToolbelt,
+        crag_grader: CRAGGrader,
+        self_rag_verifier: SelfRAGVerifier,
+        context_builder: ContextBuilder,
+    ) -> None:
+        self._settings = settings
+        self._llm = llm
+        self._sqlite = sqlite_store
+        self._cache = semantic_cache
+        self._router = router
+        self._transformer = query_transformer
+        self._tools = toolbelt
+        self._crag = crag_grader
+        self._verifier = self_rag_verifier
+        self._context_builder = context_builder
+
+    async def run(
+        self,
+        request: ChatRequest,
+        *,
+        on_step: StepCallback | None = None,
+        on_token: TokenCallback | None = None,
+    ) -> ChatResponse:
+        """Execute the full Agentic RAG workflow for `request`."""
+        steps: list[AgentStep] = []
+        prompt_tokens = 0
+        completion_tokens = 0
+
+        async def record_step(
+            stage: str,
+            title: str,
+            detail: str,
+            duration_ms: float = 0.0,
+            metadata: dict[str, Any] | None = None,
+        ) -> None:
+            step = AgentStep(
+                step_number=len(steps) + 1,
+                stage=stage,
+                title=title,
+                detail=detail,
+                duration_ms=duration_ms,
+                metadata=metadata or {},
+            )
+            steps.append(step)
+            if on_step is not None:
+                await on_step(step)
+
+        with measure_ms() as total_timer:
+            query = request.query.strip()
+            config = request.config
+
+            # -----------------------------------------------------------------
+            # STEP 1: Direct Prompt-Injection Guardrail
+            # -----------------------------------------------------------------
+            if self._settings.enable_prompt_injection_guard:
+                with measure_ms() as t:
+                    guard = scan_prompt_injection(query, neutralize=False)
+                if not guard.is_safe:
+                    await record_step(
+                        "guardrail",
+                        "Prompt Injection Blocked",
+                        guard.message,
+                        t.duration_ms,
+                        {"matched_rules": guard.matched_rules},
+                    )
+                    blocked_msg = (
+                        "I cannot process this request because it triggered our "
+                        f"prompt-injection security guardrail ({', '.join(guard.matched_rules)}). "
+                        "Please ask a normal question about your uploaded documents."
+                    )
+                    if on_token:
+                        await on_token(blocked_msg)
+                    return ChatResponse(
+                        answer=blocked_msg,
+                        session_id=request.session_id,
+                        route=RouteType.DIRECT_ANSWER,
+                        trace=steps,
+                        total_latency_ms=total_timer.duration_ms,
+                    )
+                await record_step(
+                    "guardrail",
+                    "Security Guardrail Passed",
+                    "No direct prompt-injection patterns detected.",
+                    t.duration_ms,
+                )
+
+            # -----------------------------------------------------------------
+            # STEP 2: Load Conversation Memory & Check Semantic Cache
+            # -----------------------------------------------------------------
+            history = await self._sqlite.get_chat_history(request.session_id, limit=8)
+            query_embedding: list[float] | None = None
+
+            # Semantic cache is safest on standalone queries (or first turn)
+            if (
+                self._settings.enable_semantic_cache
+                and config.enable_semantic_cache
+                and not history
+            ):
+                with measure_ms() as t:
+                    cached, best_sim, query_embedding = await self._cache.lookup(
+                        query, config
+                    )
+                if cached is not None:
+                    await record_step(
+                        "cache",
+                        "Semantic Cache Hit",
+                        f"Matched cached query with cosine similarity {best_sim:.3f} — served at 0 LLM cost!",
+                        t.duration_ms,
+                        {"similarity": best_sim},
+                    )
+                    if on_token:
+                        await on_token(cached.answer)
+                    cached.session_id = request.session_id
+                    cached.cache_hit = True
+                    cached.total_latency_ms = total_timer.duration_ms
+                    cached.trace = [*steps, *cached.trace]
+                    await self._sqlite.add_chat_message(request.session_id, "user", query)
+                    await self._sqlite.add_chat_message(
+                        request.session_id, "assistant", cached.answer
+                    )
+                    await self._sqlite.log_query_trace(
+                        session_id=request.session_id,
+                        query=query,
+                        route=cached.route.value,
+                        cache_hit=True,
+                        total_latency_ms=total_timer.duration_ms,
+                        prompt_tokens=0,
+                        completion_tokens=0,
+                        faithfulness_score=(
+                            cached.verification.faithfulness_score
+                            if cached.verification
+                            else None
+                        ),
+                        citation_count=len(cached.citations),
+                    )
+                    return cached
+
+                await record_step(
+                    "cache",
+                    "Semantic Cache Miss",
+                    f"Best prior cosine similarity was {best_sim:.3f} (< {self._settings.semantic_cache_threshold}). Running live pipeline.",
+                    t.duration_ms,
+                    {"best_similarity": best_sim},
+                )
+
+            # -----------------------------------------------------------------
+            # STEP 3: Adaptive Query Routing
+            # -----------------------------------------------------------------
+            documents = await self._tools.list_documents()
+            with measure_ms() as t:
+                decision = await self._router.route(
+                    query=query,
+                    documents=documents,
+                    scoped_doc_ids=config.doc_ids,
+                )
+            prompt_tokens += decision.prompt_tokens
+            completion_tokens += decision.completion_tokens
+
+            await record_step(
+                "router",
+                f"Adaptive Router -> {decision.route.value}",
+                decision.reasoning,
+                t.duration_ms,
+                {
+                    "route": decision.route.value,
+                    "indexed_docs": len(documents),
+                    "target_doc_id": decision.target_doc_id,
+                },
+            )
+
+            # -----------------------------------------------------------------
+            # ROUTE A: DIRECT_ANSWER (No document retrieval required)
+            # -----------------------------------------------------------------
+            if decision.route == RouteType.DIRECT_ANSWER:
+                with measure_ms() as t:
+                    direct_prompt = (
+                        f"Indexed documents count: {len(documents)}.\n"
+                        f"User message: {query}\n"
+                        "Respond concisely and helpfully as DocChat AI."
+                    )
+                    answer = await self._generate_with_optional_stream(
+                        prompt=direct_prompt,
+                        system_prompt="You are DocChat AI, a helpful document chat and RAG learning assistant.",
+                        on_token=on_token,
+                    )
+                    prompt_tokens += count_tokens(direct_prompt)
+                    completion_tokens += count_tokens(answer)
+
+                await record_step(
+                    "generate",
+                    "Direct Conversational Answer",
+                    "Answered directly without vector/BM25 retrieval.",
+                    t.duration_ms,
+                )
+                return await self._finalize(
+                    request=request,
+                    query=query,
+                    answer=answer,
+                    route=decision.route,
+                    rewritten_query=None,
+                    sub_queries=[],
+                    citations=[],
+                    trace=steps,
+                    verification=None,
+                    total_latency_ms=total_timer.duration_ms,
+                    prompt_tokens=prompt_tokens,
+                    completion_tokens=completion_tokens,
+                    query_embedding=None,
+                )
+
+            # -----------------------------------------------------------------
+            # ROUTE B: SUMMARIZE_DOC (Delegate to Long-Document Summarization Engine)
+            # -----------------------------------------------------------------
+            if decision.route == RouteType.SUMMARIZE_DOC and decision.target_doc_id:
+                with measure_ms() as t:
+                    summary = await self._tools.summarize_document(
+                        doc_id=decision.target_doc_id,
+                        focus_query=query if len(query.split()) > 6 else None,
+                    )
+                answer = summary.markdown_report
+                if on_token:
+                    await on_token(answer)
+
+                await record_step(
+                    "summarize",
+                    f"Long-Document Summarizer ({summary.mode.value})",
+                    (
+                        f"Summarized '{summary.document_name}' across "
+                        f"{summary.chunks_processed} sections ({summary.total_tokens_processed} tokens)."
+                    ),
+                    t.duration_ms,
+                    {
+                        "doc_id": summary.doc_id,
+                        "mode": summary.mode.value,
+                        "sections": len(summary.section_summaries),
+                    },
+                )
+
+                # Create lightweight section-level citations from the summarized doc
+                parents = await self._tools.read_document_sections(
+                    summary.doc_id, max_sections=5
+                )
+                citations = [
+                    Citation(
+                        index=i,
+                        chunk_id=p.parent_id,
+                        parent_id=p.parent_id,
+                        doc_id=p.doc_id,
+                        document_name=p.document_name,
+                        page_number=p.page_number,
+                        section_title=p.section_title,
+                        snippet=p.text[:360] + ("..." if len(p.text) > 360 else ""),
+                        final_score=1.0,
+                        retrieval_methods=["map_reduce"],
+                        cited_in_answer=True,
+                    )
+                    for i, p in enumerate(parents, start=1)
+                ]
+                return await self._finalize(
+                    request=request,
+                    query=query,
+                    answer=answer,
+                    route=decision.route,
+                    rewritten_query=None,
+                    sub_queries=[],
+                    citations=citations,
+                    trace=steps,
+                    verification=VerificationResult(
+                        is_grounded=True,
+                        faithfulness_score=0.95,
+                        usefulness_score=0.95,
+                        reasoning="Generated directly via hierarchical Map-Reduce over document sections.",
+                    ),
+                    total_latency_ms=total_timer.duration_ms,
+                    prompt_tokens=prompt_tokens + summary.total_tokens_processed,
+                    completion_tokens=completion_tokens + count_tokens(answer),
+                    query_embedding=query_embedding,
+                )
+
+            # -----------------------------------------------------------------
+            # ROUTE C / D: SIMPLE_RAG, MULTI_HOP_RAG, or COMPARE_DOCS
+            # STEP 4: Pre-Retrieval Query Transformation
+            # -----------------------------------------------------------------
+            with measure_ms() as t:
+                transformed = await self._transformer.transform(
+                    query=query,
+                    history=history,
+                    enable_rewrite=config.enable_query_rewrite,
+                    enable_multi_query=config.enable_multi_query,
+                    enable_hyde=config.enable_hyde,
+                    decompose=(decision.route == RouteType.MULTI_HOP_RAG),
+                )
+            prompt_tokens += transformed.prompt_tokens
+            completion_tokens += transformed.completion_tokens
+
+            await record_step(
+                "query_transform",
+                "Query Transformation",
+                (
+                    f"Standalone query: '{transformed.standalone_query}' | "
+                    f"{len(transformed.search_queries)} search query(ies)"
+                    + (" + HyDE passage" if transformed.hyde_passage else "")
+                ),
+                t.duration_ms,
+                {
+                    "standalone_query": transformed.standalone_query,
+                    "search_queries": transformed.search_queries,
+                    "hyde_enabled": bool(transformed.hyde_passage),
+                },
+            )
+
+            # -----------------------------------------------------------------
+            # STEP 5: Iterative Agentic Retrieval + Reranking + CRAG Loop
+            # -----------------------------------------------------------------
+            selected_chunks: list[RetrievedChunk] = []
+
+            if decision.route == RouteType.COMPARE_DOCS:
+                active_docs = (
+                    [d for d in documents if d.doc_id in set(config.doc_ids)]
+                    if config.doc_ids
+                    else documents
+                )
+                with measure_ms() as t:
+                    selected_chunks, cmp_diag = await self._tools.compare_documents_retrieval(
+                        query=transformed.standalone_query,
+                        documents=active_docs or documents,
+                        config=config,
+                    )
+                await record_step(
+                    "compare_retrieval",
+                    "Cross-Document Balanced Retrieval",
+                    f"Retrieved balanced passages across {', '.join(cmp_diag['documents_compared'])}.",
+                    t.duration_ms,
+                    cmp_diag,
+                )
+            else:
+                active_queries = list(transformed.search_queries)
+                active_hyde = transformed.hyde_passage
+                max_iters = config.max_agent_iterations if config.enable_crag else 1
+
+                for iteration in range(1, max_iters + 1):
+                    # 5a. Hybrid Search (Dense + BM25 + Weighted RRF) + Rerank + MMR
+                    with measure_ms() as t:
+                        reranked, s_diag, r_diag = await self._tools.hybrid_search_and_rerank(
+                            standalone_query=transformed.standalone_query,
+                            search_queries=active_queries,
+                            config=config,
+                            hyde_passage=active_hyde,
+                        )
+
+                    await record_step(
+                        "hybrid_search",
+                        f"Hybrid Search & Rerank (Pass {iteration})",
+                        (
+                            f"Mode={s_diag['mode']} | Dense={s_diag['dense_hits']} hits, "
+                            f"BM25={s_diag['bm25_hits']} hits, Hybrid consensus={s_diag['hybrid_consensus_chunks']} -> "
+                            f"Reranker ({r_diag['backend_used']}) selected {len(reranked)} chunks"
+                            + (" with MMR" if r_diag.get("mmr_applied") else "")
+                        ),
+                        t.duration_ms,
+                        {"search": s_diag, "rerank": r_diag},
+                    )
+
+                    selected_chunks = reranked
+                    if not config.enable_crag:
+                        break
+
+                    # 5b. CRAG (Corrective RAG) Relevance Grading
+                    with measure_ms() as t:
+                        crag = await self._crag.grade_chunks(
+                            query=transformed.standalone_query,
+                            chunks=reranked,
+                        )
+                    prompt_tokens += crag.prompt_tokens
+                    completion_tokens += crag.completion_tokens
+
+                    await record_step(
+                        "crag",
+                        f"CRAG Relevance Grader (Pass {iteration})",
+                        (
+                            f"Relevant={crag.relevant_count}, Ambiguous={crag.ambiguous_count}, "
+                            f"Dropped={crag.dropped_count} | "
+                            + (
+                                "Weak evidence — self-correcting query!"
+                                if crag.needs_correction and iteration < max_iters
+                                else "Evidence accepted."
+                            )
+                        ),
+                        t.duration_ms,
+                        {
+                            "relevant": crag.relevant_count,
+                            "ambiguous": crag.ambiguous_count,
+                            "dropped": crag.dropped_count,
+                            "needs_correction": crag.needs_correction,
+                        },
+                    )
+
+                    if crag.kept_chunks:
+                        selected_chunks = crag.kept_chunks
+
+                    if not crag.needs_correction or iteration >= max_iters:
+                        break
+
+                    # Corrective action: broaden search via Step-Back + Refined Query!
+                    step_back, pt, ct = await self._transformer.generate_step_back(
+                        transformed.standalone_query
+                    )
+                    prompt_tokens += pt
+                    completion_tokens += ct
+                    next_queries = [transformed.standalone_query, step_back]
+                    if crag.refined_query:
+                        next_queries.insert(0, crag.refined_query)
+                    active_queries = list(dict.fromkeys(next_queries))
+                    active_hyde = None
+
+            # -----------------------------------------------------------------
+            # STEP 6: Context Engineering (Parent Expansion + Reorder + Budget)
+            # -----------------------------------------------------------------
+            with measure_ms() as t:
+                final_chunks, formatted_context, ctx_stats = await self._context_builder.build(
+                    query=transformed.standalone_query,
+                    chunks=selected_chunks,
+                    enable_parent_expansion=config.enable_parent_expansion,
+                    enable_compression=config.enable_contextual_compression,
+                    enable_lost_in_middle=config.enable_lost_in_middle,
+                    min_relevance_score=self._settings.min_relevance_score,
+                    max_context_tokens=self._settings.max_context_tokens,
+                )
+
+            await record_step(
+                "context_build",
+                "Context Engineering & Budgeting",
+                (
+                    f"Assembled {ctx_stats['final_chunks']} source block(s) "
+                    f"({ctx_stats['context_tokens']} tokens) | "
+                    f"Parents expanded={ctx_stats['expanded_parents']} | "
+                    f"Lost-in-the-Middle reorder={'ON' if ctx_stats['reordered'] else 'OFF'}"
+                ),
+                t.duration_ms,
+                ctx_stats,
+            )
+
+            # Edge case: no relevant evidence found in corpus
+            if not final_chunks:
+                no_info = (
+                    "I could not find relevant evidence in the currently indexed documents "
+                    "to answer that question reliably. Try uploading a document covering "
+                    "this topic or broadening your query."
+                )
+                if on_token:
+                    await on_token(no_info)
+                return await self._finalize(
+                    request=request,
+                    query=query,
+                    answer=no_info,
+                    route=decision.route,
+                    rewritten_query=transformed.standalone_query,
+                    sub_queries=transformed.search_queries,
+                    citations=[],
+                    trace=steps,
+                    verification=VerificationResult(
+                        is_grounded=True,
+                        faithfulness_score=1.0,
+                        usefulness_score=0.5,
+                        reasoning="Correctly abstained when no supporting chunks were retrieved.",
+                    ),
+                    total_latency_ms=total_timer.duration_ms,
+                    prompt_tokens=prompt_tokens,
+                    completion_tokens=completion_tokens,
+                    query_embedding=None,
+                )
+
+            # -----------------------------------------------------------------
+            # STEP 7: Grounded Generation with Inline `[1]`, `[2]` Citations
+            # -----------------------------------------------------------------
+            gen_prompt = build_rag_generation_prompt(
+                query=transformed.standalone_query,
+                formatted_context=formatted_context,
+                history=history,
+            )
+            with measure_ms() as t:
+                # If Self-RAG is OFF, stream directly to the user for lowest TTFT!
+                # If Self-RAG is ON and streaming, we still stream tokens immediately
+                # and emit a verified revision note only if hallucination is caught.
+                draft_answer = await self._generate_with_optional_stream(
+                    prompt=gen_prompt,
+                    system_prompt=GROUNDED_RAG_SYSTEM_PROMPT,
+                    on_token=on_token if not config.enable_self_rag else None,
+                )
+                prompt_tokens += count_tokens(GROUNDED_RAG_SYSTEM_PROMPT) + count_tokens(
+                    gen_prompt
+                )
+                completion_tokens += count_tokens(draft_answer)
+
+            await record_step(
+                "generate",
+                "Grounded Citation Generation",
+                f"Generated cited draft ({count_tokens(draft_answer)} tokens) from {len(final_chunks)} sources.",
+                t.duration_ms,
+            )
+
+            # -----------------------------------------------------------------
+            # STEP 8: Self-RAG Hallucination / Faithfulness Verification
+            # -----------------------------------------------------------------
+            verification: VerificationResult | None = None
+            final_answer = draft_answer
+
+            if config.enable_self_rag:
+                with measure_ms() as t:
+                    verification, pt, ct = await self._verifier.verify(
+                        query=transformed.standalone_query,
+                        formatted_context=formatted_context,
+                        draft_answer=draft_answer,
+                    )
+                    prompt_tokens += pt
+                    completion_tokens += ct
+
+                if not verification.is_grounded:
+                    # Hallucination caught -> strict grounded regeneration!
+                    regen_note = (
+                        verification.reasoning
+                        + (
+                            " Unsupported claims: "
+                            + "; ".join(verification.unsupported_claims)
+                            if verification.unsupported_claims
+                            else ""
+                        )
+                    )
+                    regen_prompt = build_rag_generation_prompt(
+                        query=transformed.standalone_query,
+                        formatted_context=formatted_context,
+                        history=history,
+                        strict_regeneration_note=regen_note,
+                    )
+                    regen_resp = await self._llm.generate(
+                        regen_prompt,
+                        system_prompt=GROUNDED_RAG_SYSTEM_PROMPT,
+                        temperature=0.0,
+                    )
+                    final_answer = regen_resp.content.strip()
+                    prompt_tokens += regen_resp.prompt_tokens
+                    completion_tokens += regen_resp.completion_tokens
+                    verification.regenerated = True
+
+                    # Re-verify regenerated answer
+                    recheck, pt2, ct2 = await self._verifier.verify(
+                        query=transformed.standalone_query,
+                        formatted_context=formatted_context,
+                        draft_answer=final_answer,
+                    )
+                    prompt_tokens += pt2
+                    completion_tokens += ct2
+                    verification.is_grounded = recheck.is_grounded
+                    verification.faithfulness_score = recheck.faithfulness_score
+                    verification.usefulness_score = recheck.usefulness_score
+                    verification.unsupported_claims = recheck.unsupported_claims
+
+                await record_step(
+                    "self_rag",
+                    "Self-RAG Faithfulness Check",
+                    (
+                        f"Grounded={verification.is_grounded} | "
+                        f"Faithfulness={verification.faithfulness_score:.2f} | "
+                        f"Usefulness={verification.usefulness_score:.2f}"
+                        + (" (Regenerated to remove unsupported claims!)" if verification.regenerated else "")
+                    ),
+                    t.duration_ms,
+                    {
+                        "is_grounded": verification.is_grounded,
+                        "faithfulness_score": verification.faithfulness_score,
+                        "usefulness_score": verification.usefulness_score,
+                        "regenerated": verification.regenerated,
+                    },
+                )
+
+                # Emit verified answer tokens to streaming client cleanly
+                if on_token:
+                    words = final_answer.split(" ")
+                    for i, w in enumerate(words):
+                        await on_token(w + (" " if i < len(words) - 1 else ""))
+
+            # Validate & align `[1]`, `[2]` citations
+            cleaned_answer, citations, cite_acc = sanitize_and_build_citations(
+                final_answer, final_chunks
+            )
+            await record_step(
+                "citations",
+                "Source Attribution Mapped",
+                f"Mapped {sum(1 for c in citations if c.cited_in_answer)} cited source(s) out of {len(citations)} context passages (validity={cite_acc:.0%}).",
+                0.0,
+                {"citation_accuracy": cite_acc},
+            )
+
+        return await self._finalize(
+            request=request,
+            query=query,
+            answer=cleaned_answer,
+            route=decision.route,
+            rewritten_query=(
+                transformed.standalone_query
+                if transformed.standalone_query != query
+                else None
+            ),
+            sub_queries=transformed.search_queries,
+            citations=citations,
+            trace=steps,
+            verification=verification,
+            total_latency_ms=total_timer.duration_ms,
+            prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens,
+            query_embedding=query_embedding,
+        )
+
+    async def _generate_with_optional_stream(
+        self,
+        *,
+        prompt: str,
+        system_prompt: str,
+        on_token: TokenCallback | None,
+    ) -> str:
+        if on_token is None:
+            resp = await self._llm.generate(prompt, system_prompt=system_prompt)
+            return resp.content.strip()
+
+        pieces: list[str] = []
+        async for chunk in self._llm.stream(prompt, system_prompt=system_prompt):
+            pieces.append(chunk)
+            await on_token(chunk)
+        return "".join(pieces).strip()
+
+    async def _finalize(
+        self,
+        *,
+        request: ChatRequest,
+        query: str,
+        answer: str,
+        route: RouteType,
+        rewritten_query: str | None,
+        sub_queries: list[str],
+        citations: list[Citation],
+        trace: list[AgentStep],
+        verification: VerificationResult | None,
+        total_latency_ms: float,
+        prompt_tokens: int,
+        completion_tokens: int,
+        query_embedding: list[float] | None,
+    ) -> ChatResponse:
+        """Persist conversation turn, update Semantic Cache, and log telemetry."""
+        response = ChatResponse(
+            answer=answer,
+            session_id=request.session_id,
+            route=route,
+            rewritten_query=rewritten_query,
+            sub_queries=sub_queries,
+            citations=citations,
+            trace=trace,
+            verification=verification,
+            cache_hit=False,
+            total_latency_ms=round(total_latency_ms, 2),
+            prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens,
+        )
+
+        # Save multi-turn memory
+        await self._sqlite.add_chat_message(request.session_id, "user", query)
+        await self._sqlite.add_chat_message(request.session_id, "assistant", answer)
+
+        # Store grounded responses into Semantic Cache for instant future hits
+        if (
+            self._settings.enable_semantic_cache
+            and request.config.enable_semantic_cache
+            and query_embedding is not None
+            and citations
+            and (verification is None or verification.is_grounded)
+        ):
+            await self._cache.store(
+                query=query,
+                config=request.config,
+                query_embedding=query_embedding,
+                response=response,
+            )
+
+        # Log observability trace
+        await self._sqlite.log_query_trace(
+            session_id=request.session_id,
+            query=query,
+            route=route.value,
+            cache_hit=False,
+            total_latency_ms=response.total_latency_ms,
+            prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens,
+            faithfulness_score=(
+                verification.faithfulness_score if verification else None
+            ),
+            citation_count=len(citations),
+        )
+        return response
