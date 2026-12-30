@@ -48,7 +48,7 @@ class GeminiLLMProvider(LLMProvider):
     def __init__(
         self,
         api_key: str,
-        model: str = "gemini-2.5-flash",
+        model: str = "gemini-3.5-flash-lite",
         default_temperature: float = 0.1,
         default_max_tokens: int = 2048,
     ) -> None:

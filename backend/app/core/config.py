@@ -61,7 +61,7 @@ class Settings(BaseSettings):
     # - "ollama" : Local Ollama server via OpenAI-compatible endpoint
     # - "mock"   : Deterministic offline LLM for automated tests & zero-cost demos
     llm_provider: Literal["gemini", "openai", "ollama", "mock"] = "gemini"
-    llm_model: str = "gemini-2.5-flash"
+    llm_model: str = "gemini-3.5-flash-lite"
     llm_temperature: float = Field(default=0.1, ge=0.0, le=2.0)
     llm_max_tokens: int = Field(default=2048, ge=128, le=32768)
 
