@@ -55,10 +55,10 @@ class MockLLMProvider(LLMProvider):
     def _synthesize_response(self, prompt: str, json_mode: bool) -> str:
         lower = prompt.lower()
 
-        # 1. Adaptive Query Router JSON
-        if json_mode and "route" in lower and "simple_rag" in lower:
-            q_match = re.search(r"user query:\s*(.+)", prompt, flags=re.IGNORECASE)
-            query = q_match.group(1).strip().lower() if q_match else lower
+        # 1. Adaptive Query Router JSON (match on exact JSON schema request)
+        if json_mode and '"route":' in lower and "simple_rag" in lower:
+            matches = re.findall(r"^user query:\s*(.+)$", prompt, flags=re.IGNORECASE | re.MULTILINE)
+            query = matches[-1].strip().lower() if matches else lower
             if any(g in query for g in ("hello", "hi ", "hey", "who are you", "thanks")) and len(query.split()) <= 6:
                 route = "direct_answer"
                 reason = "Conversational greeting that does not require document retrieval."
@@ -76,13 +76,21 @@ class MockLLMProvider(LLMProvider):
                 reason = "Factual question answerable from indexed documents."
             return json.dumps({"route": route, "reasoning": reason})
 
-        # 2. Query Rewriter / Multi-Query / Decomposition JSON
-        if json_mode and ("sub_queries" in lower or "queries" in lower):
-            q_match = re.search(r"(?:query|question):\s*(.+)", prompt, flags=re.IGNORECASE)
-            base_q = q_match.group(1).strip() if q_match else "document overview"
+        # 2. Query Rewriter / Multi-Query / Decomposition / Step-Back JSON
+        if json_mode and any(
+            marker in lower
+            for marker in ('"rewritten_query":', '"sub_queries":', '"queries":', '"step_back_query":')
+        ):
+            matches = re.findall(r"(?:query|question):\s*(.+)", prompt, flags=re.IGNORECASE)
+            base_q = matches[-1].strip() if matches else "document overview"
             return json.dumps(
                 {
                     "rewritten_query": base_q,
+                    "step_back_query": f"Foundational principles of {base_q}",
+                    "sub_queries": [
+                        base_q,
+                        f"{base_q} architecture and implementation details",
+                    ],
                     "queries": [
                         base_q,
                         f"{base_q} architecture and implementation details",
@@ -92,8 +100,8 @@ class MockLLMProvider(LLMProvider):
             )
 
         # 3. CRAG Chunk Relevance Grader JSON
-        if json_mode and "crag" in lower or (json_mode and "grades" in lower and "relevant" in lower):
-            q_match = re.search(r"query:\s*(.+)", prompt, flags=re.IGNORECASE)
+        if json_mode and '"grades":' in lower and '"refined_query":' in lower:
+            q_match = re.search(r"^query:\s*(.+)$", prompt, flags=re.IGNORECASE | re.MULTILINE)
             q_tokens = set(re.findall(r"[a-z0-9]{3,}", (q_match.group(1) if q_match else "").lower()))
             chunks = re.findall(r"\[CHUNK (\d+)\](.*?)(?=\[CHUNK \d+\]|$)", prompt, flags=re.DOTALL)
             grades = []
@@ -110,7 +118,7 @@ class MockLLMProvider(LLMProvider):
             return json.dumps({"grades": grades})
 
         # 4. Self-RAG Faithfulness & Usefulness Verifier JSON
-        if json_mode and "faithfulness_score" in lower and "is_grounded" in lower:
+        if json_mode and '"faithfulness_score":' in lower and '"is_grounded":' in lower:
             has_citation = bool(re.search(r"\[\d+\]", prompt))
             return json.dumps(
                 {
@@ -123,7 +131,7 @@ class MockLLMProvider(LLMProvider):
             )
 
         # 5. LLM-as-Reranker JSON
-        if json_mode and "rankings" in lower and "score" in lower:
+        if json_mode and '"rankings":' in lower and '"score":' in lower:
             passages = re.findall(r"\[(\d+)\]\s*(.+)", prompt)
             rankings = [
                 {"index": int(idx), "score": round(max(0.1, 0.95 - pos * 0.08), 3)}
@@ -132,7 +140,7 @@ class MockLLMProvider(LLMProvider):
             return json.dumps({"rankings": rankings})
 
         # 6. RAG Evaluation Judge JSON
-        if json_mode and "answer_relevance" in lower and "context_precision" in lower:
+        if json_mode and '"answer_relevance":' in lower and '"context_precision":' in lower:
             return json.dumps(
                 {
                     "faithfulness": 0.93,
@@ -142,7 +150,7 @@ class MockLLMProvider(LLMProvider):
             )
 
         # 7. Map-Reduce / Refine Summarization JSON
-        if json_mode and "executive_summary" in lower and "key_takeaways" in lower:
+        if json_mode and '"executive_summary":' in lower and '"key_takeaways":' in lower:
             lines = [ln.strip("-*# ") for ln in prompt.splitlines() if len(ln.strip()) > 40]
             takeaways = lines[:4] if lines else ["Document processed successfully across all sections."]
             return json.dumps(
@@ -156,7 +164,7 @@ class MockLLMProvider(LLMProvider):
                 }
             )
 
-        if json_mode and "key_points" in lower and "summary" in lower:
+        if json_mode and '"key_points":' in lower and '"summary":' in lower:
             body_lines = [
                 ln.strip()
                 for ln in prompt.splitlines()
