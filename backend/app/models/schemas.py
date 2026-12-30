@@ -1,0 +1,393 @@
+"""
+===============================================================================
+DOMAIN MODELS & API SCHEMAS (Pydantic v2)
+===============================================================================
+RAG Learning Note:
+Clear data contracts are the backbone of an understandable RAG codebase.
+Follow the lifecycle of data through these schemas:
+
+  1. INGESTION:
+     Raw file -> `ParsedPage` -> `ParentChunk` + `ChildChunk` -> `DocumentRecord`
+  2. RETRIEVAL:
+     Query + `RetrievalConfig` -> `RetrievedChunk` (carrying dense, BM25, RRF,
+     and rerank scores side-by-side so you can inspect *why* a chunk won!)
+  3. AGENTIC GENERATION:
+     `AgentStep` (trace of every decision: route, transform, search, CRAG, Self-RAG)
+     + `Citation` (mapped to `[1]`, `[2]` markers in the answer)
+     + `VerificationResult` (Self-RAG groundedness & usefulness check)
+     -> `ChatResponse`
+  4. SUMMARIZATION:
+     `SummarizeRequest` -> `SectionSummary` list + executive overview -> `SummarizeResponse`
+  5. EVALUATION:
+     `EvalSample` -> `EvalSampleResult` (Recall@K, MRR, NDCG, Faithfulness, Relevance)
+     -> `EvalReport`
+===============================================================================
+"""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from enum import StrEnum
+from typing import Any
+
+from pydantic import BaseModel, Field
+
+# =============================================================================
+# Enums representing RAG Architectural Choices
+# =============================================================================
+
+
+class ChunkingStrategy(StrEnum):
+    """Supported chunking strategies selectable at document upload time."""
+
+    PARENT_CHILD = "parent_child"  # Small child indexed, large parent returned
+    RECURSIVE = "recursive"  # Structure-aware splitting (headers -> paragraphs -> sentences)
+    SEMANTIC = "semantic"  # Embedding cosine-similarity drop detection
+    FIXED = "fixed"  # Fixed token windows with overlap (baseline)
+
+
+class RetrievalMode(StrEnum):
+    """Which retrieval indices to query."""
+
+    HYBRID = "hybrid"  # Dense vector + Sparse BM25 fused via RRF
+    DENSE = "dense"  # Dense semantic vector search only (Qdrant)
+    SPARSE = "sparse"  # Sparse lexical search only (BM25)
+
+
+class RerankerBackend(StrEnum):
+    """Post-retrieval reranking engines."""
+
+    FLASHRANK = "flashrank"  # Local ONNX cross-encoder (fast & accurate on CPU)
+    LLM = "llm"  # LLM-as-Reranker
+    LEXICAL = "lexical"  # Deterministic overlap/position reranker (zero downloads)
+    NONE = "none"  # Skip reranking (for RAG Lab A/B comparison)
+
+
+class SummarizationMode(StrEnum):
+    """Long-document summarization architectures."""
+
+    MAP_REDUCE = "map_reduce"  # Parallel map per section -> hierarchical reduce
+    REFINE = "refine"  # Sequential rolling refinement for narrative continuity
+    QUERY_FOCUSED = "query_focused"  # Retrieval-filtered synthesis for a specific focus
+
+
+class RouteType(StrEnum):
+    """Adaptive query router destinations inside the Agentic RAG orchestrator."""
+
+    DIRECT_ANSWER = "direct_answer"  # Greeting / chitchat / meta question (no retrieval needed)
+    SIMPLE_RAG = "simple_rag"  # Standard single-pass hybrid RAG + CRAG + Self-RAG
+    MULTI_HOP_RAG = "multi_hop_rag"  # Complex query decomposed into sub-questions + iterative search
+    SUMMARIZE_DOC = "summarize_doc"  # Whole-document summarization routed to SummarizationEngine
+    COMPARE_DOCS = "compare_docs"  # Cross-document comparison querying each doc separately
+
+
+# =============================================================================
+# 1. Ingestion & Storage Schemas
+# =============================================================================
+
+
+class ParsedPage(BaseModel):
+    """A single logical page/section extracted by a document parser."""
+
+    page_number: int = Field(ge=1)
+    text: str
+    section_title: str = "General"
+
+
+class ParentChunk(BaseModel):
+    """
+    Large context block stored in SQLite for Parent-Child (Small-to-Big) RAG.
+    Child chunks reference this via `parent_id`.
+    """
+
+    parent_id: str
+    doc_id: str
+    document_name: str
+    chunk_index: int
+    page_number: int
+    section_title: str
+    text: str
+    token_count: int
+
+
+class ChildChunk(BaseModel):
+    """
+    Fine-grained searchable chunk indexed in BOTH Qdrant (dense) and BM25 (sparse).
+    `enriched_text` contains the Contextual Retrieval header prepended to `text`.
+    """
+
+    chunk_id: str
+    parent_id: str
+    doc_id: str
+    document_name: str
+    chunk_index: int
+    page_number: int
+    section_title: str
+    text: str  # Original clean chunk text (shown in citations)
+    enriched_text: str  # Context-prefixed text (used for embedding & BM25 indexing)
+    token_count: int
+    char_start: int = 0
+    char_end: int = 0
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+
+class DocumentRecord(BaseModel):
+    """Metadata for an indexed document persisted in SQLite."""
+
+    doc_id: str
+    filename: str
+    file_type: str
+    content_hash: str
+    file_size_bytes: int
+    page_count: int
+    parent_chunk_count: int
+    child_chunk_count: int
+    total_tokens: int
+    chunking_strategy: ChunkingStrategy
+    contextual_enrichment: bool = True
+    created_at: str = Field(
+        default_factory=lambda: datetime.now(UTC).isoformat()
+    )
+
+
+class IngestionResult(BaseModel):
+    """Response returned after ingesting a document."""
+
+    document: DocumentRecord
+    deduplicated: bool = False
+    warnings: list[str] = Field(default_factory=list)
+    duration_ms: float = 0.0
+
+
+# =============================================================================
+# 2. Retrieval & RAG Lab Configuration Schemas
+# =============================================================================
+
+
+class RetrievalConfig(BaseModel):
+    """
+    Per-request RAG configuration knobs!
+    Exposing these lets users in the RAG Lab toggle every concept live
+    (e.g., Hybrid vs Dense vs BM25, Reranker ON/OFF, HyDE ON/OFF, CRAG ON/OFF)
+    and immediately observe the impact on retrieval scores, traces, and answers.
+    """
+
+    retrieval_mode: RetrievalMode = RetrievalMode.HYBRID
+    dense_weight: float = Field(default=0.6, ge=0.0, le=1.0)
+    sparse_weight: float = Field(default=0.4, ge=0.0, le=1.0)
+    rrf_k: int = Field(default=60, ge=1, le=200)
+    retrieval_top_k: int = Field(default=15, ge=1, le=50)
+    rerank_top_k: int = Field(default=5, ge=1, le=20)
+    reranker_backend: RerankerBackend = RerankerBackend.FLASHRANK
+    enable_mmr: bool = True
+    mmr_lambda: float = Field(default=0.7, ge=0.0, le=1.0)
+    enable_parent_expansion: bool = True
+    enable_lost_in_middle: bool = True
+    enable_contextual_compression: bool = False
+    enable_query_rewrite: bool = True
+    enable_multi_query: bool = False
+    enable_hyde: bool = False
+    enable_crag: bool = True
+    enable_self_rag: bool = True
+    enable_semantic_cache: bool = True
+    max_agent_iterations: int = Field(default=3, ge=1, le=5)
+    doc_ids: list[str] | None = None  # Optional metadata filter restricting search to specific docs
+
+
+class RetrievedChunk(BaseModel):
+    """
+    A candidate passage flowing through the Retrieval -> Fusion -> Rerank -> Context stages.
+    Preserves scores from EVERY stage for full transparency and explainability!
+    """
+
+    chunk_id: str
+    parent_id: str
+    doc_id: str
+    document_name: str
+    page_number: int
+    section_title: str
+    text: str  # Child chunk snippet
+    context_text: str  # Expanded parent text (or child text if parent expansion is off)
+    dense_score: float | None = None
+    sparse_score: float | None = None
+    dense_rank: int | None = None
+    sparse_rank: int | None = None
+    rrf_score: float = 0.0
+    rerank_score: float | None = None
+    final_score: float = 0.0
+    retrieval_methods: list[str] = Field(default_factory=list)  # e.g. ["dense", "bm25"]
+    crag_grade: str | None = None  # "relevant" | "ambiguous" | "irrelevant"
+
+
+# =============================================================================
+# 3. Citations, Agentic Trace & Chat Schemas
+# =============================================================================
+
+
+class Citation(BaseModel):
+    """Structured source attribution mapped to inline `[index]` markers in the answer."""
+
+    index: int  # 1-based citation number corresponding to `[1]`, `[2]`, ...
+    chunk_id: str
+    parent_id: str
+    doc_id: str
+    document_name: str
+    page_number: int
+    section_title: str
+    snippet: str  # Exact supporting excerpt from the source document
+    dense_score: float | None = None
+    sparse_score: float | None = None
+    rrf_score: float = 0.0
+    rerank_score: float | None = None
+    final_score: float = 0.0
+    retrieval_methods: list[str] = Field(default_factory=list)
+    cited_in_answer: bool = True  # True if the LLM actually referenced `[index]`
+
+
+class AgentStep(BaseModel):
+    """One observable step in the Agentic RAG pipeline execution trace."""
+
+    step_number: int
+    stage: str  # e.g. "guardrail", "cache", "router", "query_transform", "hybrid_search", "rerank", "crag", "generate", "self_rag"
+    title: str
+    detail: str
+    duration_ms: float = 0.0
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+
+class VerificationResult(BaseModel):
+    """Output of the Self-RAG Faithfulness (Hallucination) & Usefulness verifier."""
+
+    is_grounded: bool = True
+    faithfulness_score: float = Field(default=1.0, ge=0.0, le=1.0)
+    usefulness_score: float = Field(default=1.0, ge=0.0, le=1.0)
+    unsupported_claims: list[str] = Field(default_factory=list)
+    reasoning: str = ""
+    regenerated: bool = False
+
+
+class ConversationMessage(BaseModel):
+    """A single turn in multi-turn chat history."""
+
+    role: str  # "user" | "assistant"
+    content: str
+    created_at: str = Field(
+        default_factory=lambda: datetime.now(UTC).isoformat()
+    )
+
+
+class ChatRequest(BaseModel):
+    """Request payload for `/api/chat` and `/api/chat/stream`."""
+
+    query: str = Field(..., min_length=1, max_length=4000)
+    session_id: str = Field(default="default")
+    config: RetrievalConfig = Field(default_factory=RetrievalConfig)
+
+
+class ChatResponse(BaseModel):
+    """Complete Agentic RAG response including answer, citations, trace, and verification."""
+
+    answer: str
+    session_id: str
+    route: RouteType
+    rewritten_query: str | None = None
+    sub_queries: list[str] = Field(default_factory=list)
+    citations: list[Citation] = Field(default_factory=list)
+    trace: list[AgentStep] = Field(default_factory=list)
+    verification: VerificationResult | None = None
+    cache_hit: bool = False
+    total_latency_ms: float = 0.0
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+
+
+# =============================================================================
+# 4. Long-Document Summarization Schemas
+# =============================================================================
+
+
+class SummarizeRequest(BaseModel):
+    """Request payload for long-document summarization."""
+
+    doc_id: str
+    mode: SummarizationMode = SummarizationMode.MAP_REDUCE
+    focus_query: str | None = Field(
+        default=None,
+        description="Optional topic/question for Query-Focused Summarization.",
+    )
+    max_words: int = Field(default=600, ge=100, le=3000)
+
+
+class SectionSummary(BaseModel):
+    """Summary of one logical batch/section of a long document with page anchors."""
+
+    section_title: str
+    page_range: str  # e.g., "p. 1-3"
+    summary: str
+    key_points: list[str] = Field(default_factory=list)
+
+
+class SummarizeResponse(BaseModel):
+    """Structured long-document summary with citations and processing telemetry."""
+
+    doc_id: str
+    document_name: str
+    mode: SummarizationMode
+    executive_summary: str
+    key_takeaways: list[str] = Field(default_factory=list)
+    section_summaries: list[SectionSummary] = Field(default_factory=list)
+    markdown_report: str
+    chunks_processed: int
+    total_tokens_processed: int
+    duration_ms: float = 0.0
+
+
+# =============================================================================
+# 5. RAG Evaluation (RAGAS-style) Schemas
+# =============================================================================
+
+
+class EvalSample(BaseModel):
+    """One benchmark test case for evaluating the RAG pipeline."""
+
+    question: str
+    expected_answer: str
+    expected_keywords: list[str] = Field(default_factory=list)
+    expected_doc_name: str | None = None
+
+
+class EvalRequest(BaseModel):
+    """Run evaluation on custom samples or the built-in RAG benchmark suite."""
+
+    samples: list[EvalSample] | None = None
+    config: RetrievalConfig = Field(default_factory=RetrievalConfig)
+
+
+class EvalSampleResult(BaseModel):
+    """Per-question evaluation metrics across both Retrieval and Generation."""
+
+    question: str
+    generated_answer: str
+    recall_at_k: float
+    mrr: float  # Mean Reciprocal Rank
+    ndcg_at_k: float  # Normalized Discounted Cumulative Gain
+    faithfulness: float  # Groundedness of answer in retrieved context
+    answer_relevance: float  # How directly answer addresses question
+    context_precision: float  # Signal-to-noise ratio of retrieved chunks
+    citation_accuracy: float  # Fraction of cited markers pointing to valid chunks
+    latency_ms: float
+
+
+class EvalReport(BaseModel):
+    """Aggregate RAGAS-style evaluation report across all benchmark questions."""
+
+    sample_count: int
+    avg_recall_at_k: float
+    avg_mrr: float
+    avg_ndcg_at_k: float
+    avg_faithfulness: float
+    avg_answer_relevance: float
+    avg_context_precision: float
+    avg_citation_accuracy: float
+    avg_latency_ms: float
+    results: list[EvalSampleResult]
