@@ -1,22 +1,21 @@
 /**
  * ============================================================================
- * DOCCHAT AI — MAIN APPLICATION WORKSPACE
+ * DOCCHAT AI — ARCHIVAL ATELIER WORKSPACE SHELL
  * ============================================================================
- * Connects:
- * - Left Sidebar (Document Ingestion, Chunking Strategy, Knowledge Base, Chunk Inspector)
- * - Top Header Navigation (Agentic Chat | Long-Doc Summarizer | RAGAS Evaluation + RAG Lab toggle)
- * - Streaming Chat Panel with Live Agentic Trace & Interactive Citations
- * - Right Source Attribution Drawer (Dense / BM25 / RRF / Rerank score breakdown)
+ * Editorial Masthead + Dual-Edition Theme (Warm Paper Atelier / Obsidian Press)
+ * + Drag-and-Drop Folio Sidebar + Hardware-Inspired RAG Lab Console
+ * + Studio Chat + Long-Doc Press + RAGAS Observatory + Source Dossier Drawer.
  */
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  BarChart3,
+  Activity,
   BookOpen,
-  Layers,
-  MessageSquare,
+  FileStack,
+  MessageSquareText,
+  Moon,
   SlidersHorizontal,
-  Sparkles,
+  Sun,
 } from 'lucide-react';
 import { api } from './api/client';
 import { ChatPanel } from './components/ChatPanel';
@@ -35,8 +34,37 @@ import {
 } from './types/rag';
 
 type ActiveTab = 'chat' | 'summarize' | 'eval';
+type ThemeEdition = 'paper' | 'obsidian';
+
+function BrandSeal() {
+  return (
+    <div
+      className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0 relative overflow-hidden"
+      style={{
+        backgroundColor: '#181410',
+        border: '1px solid rgba(196, 73, 45, 0.45)',
+        boxShadow: '0 2px 8px rgba(24, 20, 16, 0.22)',
+      }}
+    >
+      <svg viewBox="0 0 36 36" className="w-5 h-5" fill="none" aria-hidden="true">
+        <path
+          d="M8 7.5H18.5C24.3 7.5 28.5 11.8 28.5 18C28.5 24.2 24.3 28.5 18.5 28.5H8V7.5Z"
+          stroke="#F5F0E6"
+          strokeWidth="2.4"
+          strokeLinejoin="round"
+        />
+        <path d="M14 12.5V23.5" stroke="#E76D4D" strokeWidth="2.4" strokeLinecap="round" />
+        <circle cx="21" cy="18" r="2.75" fill="#E76D4D" />
+      </svg>
+    </div>
+  );
+}
 
 export function App() {
+  const [theme, setTheme] = useState<ThemeEdition>(() => {
+    const saved = typeof window !== 'undefined' ? window.localStorage.getItem('docchat_theme') : null;
+    return saved === 'obsidian' ? 'obsidian' : 'paper';
+  });
   const [activeTab, setActiveTab] = useState<ActiveTab>('chat');
   const [showRagLab, setShowRagLab] = useState(false);
 
@@ -49,16 +77,36 @@ export function App() {
   const [turns, setTurns] = useState<ChatTurn[]>([]);
   const [isStreaming, setIsStreaming] = useState(false);
 
-  // Source Drawer state
+  // Source Dossier Drawer state
   const [drawerCitations, setDrawerCitations] = useState<Citation[]>([]);
   const [activeCitationIdx, setActiveCitationIdx] = useState<number | null>(null);
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    window.localStorage.setItem('docchat_theme', theme);
+  }, [theme]);
+
+  const activeTechniquesCount = useMemo(() => {
+    const flags = [
+      config.enable_crag,
+      config.enable_self_rag,
+      config.enable_parent_expansion,
+      config.enable_mmr,
+      config.enable_lost_in_middle,
+      config.enable_query_rewrite,
+      config.enable_multi_query,
+      config.enable_hyde,
+      config.enable_contextual_compression,
+      config.enable_semantic_cache,
+    ];
+    return flags.filter(Boolean).length;
+  }, [config]);
 
   const refreshWorkspace = useCallback(async () => {
     try {
       const [docs, info] = await Promise.all([api.listDocuments(), api.getSystemInfo()]);
       setDocuments(docs);
       setSystemInfo(info);
-      // Sync default reranker reported by backend on first load
       setConfig((prev) => ({
         ...prev,
         reranker_backend: info.default_reranker || prev.reranker_backend,
@@ -77,6 +125,8 @@ export function App() {
       prev.includes(docId) ? prev.filter((id) => id !== docId) : [...prev, docId],
     );
   };
+
+  const handleClearDocScope = () => setSelectedDocIds([]);
 
   const handleSendQuery = async (query: string) => {
     const userTurnId = `u_${Date.now()}`;
@@ -171,101 +221,188 @@ export function App() {
     setActiveCitationIdx(index);
   };
 
+  const navItems: Array<{ id: ActiveTab; label: string; icon: typeof MessageSquareText }> = [
+    { id: 'chat', label: 'Studio Chat', icon: MessageSquareText },
+    { id: 'summarize', label: 'Long-Doc Press', icon: FileStack },
+    { id: 'eval', label: 'RAGAS Observatory', icon: Activity },
+  ];
+
   return (
-    <div className="h-screen w-screen flex flex-col bg-slate-950 text-slate-100 overflow-hidden">
-      {/* Top Workspace Header */}
-      <header className="h-14 border-b border-slate-800 bg-slate-900/90 px-4 flex items-center justify-between shrink-0">
-        <div className="flex items-center gap-3">
-          <div className="w-8 h-8 rounded-xl bg-gradient-to-br from-indigo-500 to-violet-600 flex items-center justify-center shadow-lg shadow-indigo-950">
-            <Sparkles className="w-4 h-4 text-white" />
-          </div>
-          <div>
-            <h1 className="text-sm font-bold tracking-tight text-white">DocChat AI</h1>
-            <p className="text-[11px] text-slate-400">
-              Production Agentic RAG & Long-Document Intelligence
+    <div
+      className="h-screen w-screen flex flex-col overflow-hidden"
+      style={{ backgroundColor: 'var(--bg-canvas)', color: 'var(--ink-primary)' }}
+    >
+      {/* Editorial Architectural Masthead */}
+      <header
+        className="h-15 px-5 flex items-center justify-between shrink-0 z-20"
+        style={{
+          backgroundColor: 'var(--bg-surface)',
+          borderBottom: '1px solid var(--border-subtle)',
+        }}
+      >
+        {/* Left: Bespoke Seal & Typographic Colophon */}
+        <div className="flex items-center gap-3.5">
+          <BrandSeal />
+          <div className="leading-none">
+            <div className="flex items-baseline gap-2">
+              <h1 className="font-serif-display text-[24px] leading-none tracking-tight">
+                DocChat
+              </h1>
+              <span
+                className="font-mono-tech text-[9.5px] font-semibold uppercase tracking-[0.14em] px-1.5 py-0.5 rounded"
+                style={{
+                  backgroundColor: 'var(--accent-soft)',
+                  color: 'var(--accent)',
+                  border: '1px solid var(--border-accent)',
+                }}
+              >
+                Atelier
+              </span>
+            </div>
+            <p
+              className="font-mono-tech text-[10px] uppercase tracking-[0.12em] mt-1"
+              style={{ color: 'var(--ink-muted)' }}
+            >
+              Agentic RAG · Provenance Engine
             </p>
           </div>
         </div>
 
-        {/* Mode Tabs */}
-        <nav className="flex items-center gap-1 bg-slate-950 p-1 rounded-xl border border-slate-800">
-          <button
-            type="button"
-            onClick={() => setActiveTab('chat')}
-            className={`px-3 py-1.5 rounded-lg text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
-              activeTab === 'chat'
-                ? 'bg-indigo-600 text-white'
-                : 'text-slate-400 hover:text-slate-200'
-            }`}
-          >
-            <MessageSquare className="w-3.5 h-3.5" />
-            Agentic Chat
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('summarize')}
-            className={`px-3 py-1.5 rounded-lg text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
-              activeTab === 'summarize'
-                ? 'bg-indigo-600 text-white'
-                : 'text-slate-400 hover:text-slate-200'
-            }`}
-          >
-            <Layers className="w-3.5 h-3.5" />
-            Long-Doc Summarizer
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('eval')}
-            className={`px-3 py-1.5 rounded-lg text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
-              activeTab === 'eval'
-                ? 'bg-indigo-600 text-white'
-                : 'text-slate-400 hover:text-slate-200'
-            }`}
-          >
-            <BarChart3 className="w-3.5 h-3.5" />
-            RAGAS Eval & Telemetry
-          </button>
+        {/* Center: Tactile Segmented Mode Bar */}
+        <nav
+          className="flex items-center gap-1 p-1 rounded-xl"
+          style={{
+            backgroundColor: 'var(--bg-tray)',
+            border: '1px solid var(--border-subtle)',
+          }}
+        >
+          {navItems.map(({ id, label, icon: Icon }) => {
+            const active = activeTab === id;
+            return (
+              <button
+                key={id}
+                type="button"
+                onClick={() => setActiveTab(id)}
+                className="px-3.5 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 transition-all cursor-pointer"
+                style={
+                  active
+                    ? {
+                        backgroundColor: 'var(--bg-surface)',
+                        color: 'var(--ink-primary)',
+                        boxShadow: '0 1px 3px rgba(24, 20, 16, 0.10)',
+                        border: '1px solid var(--border-subtle)',
+                      }
+                    : {
+                        color: 'var(--ink-secondary)',
+                        border: '1px solid transparent',
+                      }
+                }
+              >
+                <Icon
+                  className="w-3.5 h-3.5"
+                  style={{ color: active ? 'var(--accent)' : 'var(--ink-muted)' }}
+                />
+                {label}
+              </button>
+            );
+          })}
         </nav>
 
-        {/* RAG Lab & Sources Toggle */}
+        {/* Right: RAG Lab Console, Sources Reopen, Theme Edition Switch */}
         <div className="flex items-center gap-2">
           <button
             type="button"
             onClick={() => setShowRagLab((v) => !v)}
-            className={`px-3 py-1.5 rounded-xl border text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
+            className="px-3 py-1.5 rounded-xl text-xs font-semibold inline-flex items-center gap-2 transition-all cursor-pointer"
+            style={
               showRagLab
-                ? 'border-indigo-500 bg-indigo-500/15 text-indigo-300'
-                : 'border-slate-800 bg-slate-950 text-slate-300 hover:border-slate-700'
-            }`}
+                ? {
+                    backgroundColor: 'var(--accent)',
+                    color: 'var(--accent-ink)',
+                    border: '1px solid var(--accent)',
+                  }
+                : {
+                    backgroundColor: 'var(--bg-surface-2)',
+                    color: 'var(--ink-primary)',
+                    border: '1px solid var(--border-subtle)',
+                  }
+            }
           >
             <SlidersHorizontal className="w-3.5 h-3.5" />
-            RAG Lab
+            <span>RAG Lab</span>
+            <span
+              className="font-mono-tech text-[10px] px-1.5 py-0.5 rounded-md"
+              style={
+                showRagLab
+                  ? { backgroundColor: 'rgba(255,255,255,0.2)', color: 'var(--accent-ink)' }
+                  : { backgroundColor: 'var(--bg-tray)', color: 'var(--ink-secondary)' }
+              }
+            >
+              {activeTechniquesCount}/10
+            </span>
           </button>
+
           {activeTab === 'chat' && drawerCitations.length > 0 && activeCitationIdx === null && (
             <button
               type="button"
               onClick={() => setActiveCitationIdx(drawerCitations[0].index)}
-              className="px-3 py-1.5 rounded-xl border border-slate-800 bg-slate-950 text-xs text-slate-300 hover:border-indigo-500/50 inline-flex items-center gap-1.5 cursor-pointer"
+              className="px-3 py-1.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 transition-all cursor-pointer"
+              style={{
+                backgroundColor: 'var(--pine-soft)',
+                color: 'var(--pine)',
+                border: '1px solid var(--pine-border)',
+              }}
             >
-              <BookOpen className="w-3.5 h-3.5 text-indigo-400" />
+              <BookOpen className="w-3.5 h-3.5" />
               Sources ({drawerCitations.length})
             </button>
           )}
+
+          <button
+            type="button"
+            onClick={() => setTheme((t) => (t === 'paper' ? 'obsidian' : 'paper'))}
+            title={theme === 'paper' ? 'Switch to Obsidian Press (Dark)' : 'Switch to Paper Atelier (Light)'}
+            className="px-2.5 py-1.5 rounded-xl text-xs font-medium inline-flex items-center gap-1.5 transition-all cursor-pointer"
+            style={{
+              backgroundColor: 'var(--bg-surface-2)',
+              color: 'var(--ink-secondary)',
+              border: '1px solid var(--border-subtle)',
+            }}
+          >
+            {theme === 'paper' ? (
+              <>
+                <Moon className="w-3.5 h-3.5" />
+                <span className="hidden xl:inline font-mono-tech text-[10.5px]">Obsidian</span>
+              </>
+            ) : (
+              <>
+                <Sun className="w-3.5 h-3.5" style={{ color: 'var(--ochre)' }} />
+                <span className="hidden xl:inline font-mono-tech text-[10.5px]">Paper</span>
+              </>
+            )}
+          </button>
         </div>
       </header>
 
-      {/* Main Workspace Body */}
+      {/* Main Studio Body */}
       <div className="flex-1 flex min-h-0">
         <Sidebar
           documents={documents}
           selectedDocIds={selectedDocIds}
           systemInfo={systemInfo}
           onToggleDocScope={handleToggleDocScope}
+          onClearDocScope={handleClearDocScope}
           onRefresh={refreshWorkspace}
         />
 
-        <main className="flex-1 flex flex-col min-w-0">
-          {showRagLab && <RagLabPanel config={config} onChange={setConfig} />}
+        <main className="flex-1 flex flex-col min-w-0 atelier-canvas">
+          {showRagLab && (
+            <RagLabPanel
+              config={config}
+              onChange={setConfig}
+              onClose={() => setShowRagLab(false)}
+            />
+          )}
 
           <div className="flex-1 flex min-h-0">
             {activeTab === 'chat' && (
@@ -273,10 +410,13 @@ export function App() {
                 <ChatPanel
                   turns={turns}
                   isStreaming={isStreaming}
-                  hasDocuments={documents.length > 0}
+                  documents={documents}
+                  selectedDocIds={selectedDocIds}
+                  config={config}
                   onSend={handleSendQuery}
                   onClearChat={handleClearChat}
                   onInspectCitation={handleInspectCitation}
+                  onOpenRagLab={() => setShowRagLab((v) => !v)}
                 />
                 {activeCitationIdx !== null && (
                   <SourceDrawer

@@ -1,15 +1,15 @@
 /**
  * ============================================================================
- * SOURCE ATTRIBUTION & RETRIEVAL SCORE INSPECTOR DRAWER
+ * SOURCE ATTRIBUTION DOSSIER DRAWER (Precision Score Instrument)
  * ============================================================================
- * When a user clicks any `[1]`, `[2]` citation inside an answer (or opens
- * Sources), this drawer displays:
- * - Exact document filename, page number, and section heading
- * - Retrieval modality badges (Dense Vector, Sparse BM25, or Hybrid Consensus!)
- * - Side-by-side score breakdown (Dense Cosine, BM25, RRF, Cross-Encoder Rerank)
- * - Exact verbatim text snippet from the source document
+ * Inspects every cited passage with:
+ * - Automatic scroll-into-view when clicking `[N]` citations in ChatPanel
+ * - Hybrid Consensus & Cited-in-Answer verification seals
+ * - Verbatim archival quote block
+ * - Dense Cosine / BM25 Lexical / RRF Fusion / Cross-Encoder Rerank score bars
  */
 
+import { useEffect, useRef } from 'react';
 import { BookOpen, CheckCircle2, FileText, X } from 'lucide-react';
 import type { Citation } from '../types/rag';
 
@@ -20,17 +20,35 @@ interface SourceDrawerProps {
   onClose: () => void;
 }
 
-function ScoreBar({ label, value, max = 1, accent }: { label: string; value: number | null; max?: number; accent: string }) {
+function ScoreMeter({
+  label,
+  value,
+  max = 1,
+  color,
+}: {
+  label: string;
+  value: number | null;
+  max?: number;
+  color: string;
+}) {
   if (value === null || value === undefined) return null;
   const pct = Math.max(4, Math.min(100, Math.round((value / max) * 100)));
   return (
     <div className="space-y-1">
-      <div className="flex justify-between text-[11px] text-slate-400">
-        <span>{label}</span>
-        <span className="font-mono text-slate-200">{value.toFixed(4)}</span>
+      <div className="flex justify-between text-[10.5px]">
+        <span style={{ color: 'var(--ink-secondary)' }}>{label}</span>
+        <span className="font-mono-tech font-semibold" style={{ color: 'var(--ink-primary)' }}>
+          {value.toFixed(4)}
+        </span>
       </div>
-      <div className="h-1.5 rounded-full bg-slate-800 overflow-hidden">
-        <div className={`h-full rounded-full ${accent}`} style={{ width: `${pct}%` }} />
+      <div
+        className="h-1.5 rounded-full overflow-hidden"
+        style={{ backgroundColor: 'var(--bg-tray)' }}
+      >
+        <div
+          className="h-full rounded-full transition-all duration-300"
+          style={{ width: `${pct}%`, backgroundColor: color }}
+        />
       </div>
     </div>
   );
@@ -42,28 +60,60 @@ export function SourceDrawer({
   onSelectIndex,
   onClose,
 }: SourceDrawerProps) {
+  const cardRefs = useRef<Record<number, HTMLDivElement | null>>({});
+
+  useEffect(() => {
+    if (activeCitationIndex !== null && cardRefs.current[activeCitationIndex]) {
+      cardRefs.current[activeCitationIndex]?.scrollIntoView({
+        behavior: 'smooth',
+        block: 'nearest',
+      });
+    }
+  }, [activeCitationIndex]);
+
   if (citations.length === 0) return null;
 
   return (
-    <aside className="w-96 border-l border-slate-800 bg-slate-900/90 flex flex-col h-full shrink-0">
-      <div className="px-4 py-3.5 border-b border-slate-800 flex items-center justify-between">
-        <div className="flex items-center gap-2">
-          <BookOpen className="w-4 h-4 text-indigo-400" />
-          <h2 className="text-sm font-semibold text-slate-100">
-            Cited Sources ({citations.length})
-          </h2>
+    <aside
+      className="w-[400px] flex flex-col h-full shrink-0"
+      style={{
+        backgroundColor: 'var(--bg-tray)',
+        borderLeft: '1px solid var(--border-subtle)',
+      }}
+    >
+      {/* Dossier Header */}
+      <div
+        className="px-5 py-4 flex items-center justify-between"
+        style={{
+          backgroundColor: 'var(--bg-surface)',
+          borderBottom: '1px solid var(--border-subtle)',
+        }}
+      >
+        <div className="flex items-center gap-2.5">
+          <BookOpen className="w-4 h-4" style={{ color: 'var(--accent)' }} />
+          <div>
+            <h2 className="font-serif-display text-xl leading-none">Source Dossier</h2>
+            <p className="font-mono-tech text-[10px] mt-1 uppercase tracking-[0.12em]" style={{ color: 'var(--ink-muted)' }}>
+              {citations.length} Grounded Passage{citations.length > 1 ? 's' : ''}
+            </p>
+          </div>
         </div>
         <button
           type="button"
           onClick={onClose}
-          className="p-1 rounded-lg text-slate-400 hover:text-slate-100 hover:bg-slate-800"
-          aria-label="Close source inspector"
+          className="p-1.5 rounded-lg transition-colors cursor-pointer"
+          style={{
+            backgroundColor: 'var(--bg-tray)',
+            color: 'var(--ink-secondary)',
+          }}
+          aria-label="Close source dossier"
         >
           <X className="w-4 h-4" />
         </button>
       </div>
 
-      <div className="flex-1 overflow-y-auto p-3 space-y-3">
+      {/* Passage Dossier Cards */}
+      <div className="flex-1 overflow-y-auto p-3.5 space-y-3.5">
         {citations.map((cite) => {
           const isSelected = activeCitationIndex === cite.index;
           const isHybrid =
@@ -72,72 +122,131 @@ export function SourceDrawer({
           return (
             <div
               key={`${cite.chunk_id}-${cite.index}`}
+              ref={(el) => {
+                cardRefs.current[cite.index] = el;
+              }}
               onClick={() => onSelectIndex(cite.index)}
-              className={`rounded-xl border p-3.5 cursor-pointer transition-all ${
-                isSelected
-                  ? 'border-indigo-500 bg-indigo-500/10 shadow-lg shadow-indigo-950/50'
-                  : 'border-slate-800 bg-slate-950/70 hover:border-slate-700'
-              }`}
+              className="paper-card rounded-2xl p-4 cursor-pointer transition-all"
+              style={{
+                borderColor: isSelected ? 'var(--accent)' : 'var(--border-subtle)',
+                boxShadow: isSelected ? 'var(--shadow-elevated)' : 'var(--shadow-card)',
+              }}
             >
-              {/* Header row */}
+              {/* Stamp & Document Anchor */}
               <div className="flex items-start justify-between gap-2">
-                <div className="flex items-center gap-2 min-w-0">
-                  <span className="px-2 py-0.5 rounded-md bg-indigo-500/20 border border-indigo-500/40 text-indigo-300 font-mono text-xs font-bold shrink-0">
-                    [{cite.index}]
+                <div className="flex items-start gap-2.5 min-w-0">
+                  <span
+                    className="w-7 h-7 rounded-lg font-mono-tech text-xs font-bold flex items-center justify-center shrink-0"
+                    style={
+                      isSelected
+                        ? {
+                            backgroundColor: 'var(--accent)',
+                            color: 'var(--accent-ink)',
+                          }
+                        : {
+                            backgroundColor: 'var(--accent-soft)',
+                            color: 'var(--accent)',
+                            border: '1px solid var(--border-accent)',
+                          }
+                    }
+                  >
+                    {String(cite.index).padStart(2, '0')}
                   </span>
+
                   <div className="min-w-0">
-                    <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-100 truncate">
-                      <FileText className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                    <div
+                      className="flex items-center gap-1.5 text-xs font-semibold truncate"
+                      style={{ color: 'var(--ink-primary)' }}
+                    >
+                      <FileText className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--ink-muted)' }} />
                       <span className="truncate">{cite.document_name}</span>
                     </div>
-                    <p className="text-[11px] text-slate-400 truncate mt-0.5">
-                      {cite.section_title} · Page {cite.page_number}
+                    <p
+                      className="font-mono-tech text-[10.5px] truncate mt-0.5"
+                      style={{ color: 'var(--ink-muted)' }}
+                    >
+                      {cite.section_title} · p.{cite.page_number}
                     </p>
                   </div>
                 </div>
+
                 {cite.cited_in_answer && (
                   <span
-                    title="Explicitly cited in the generated answer"
-                    className="inline-flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 shrink-0"
+                    title="Cited directly in the generated answer"
+                    className="inline-flex items-center gap-1 font-mono-tech text-[9.5px] font-semibold px-2 py-0.5 rounded-full shrink-0"
+                    style={{
+                      backgroundColor: 'var(--pine-soft)',
+                      color: 'var(--pine)',
+                      border: '1px solid var(--pine-border)',
+                    }}
                   >
                     <CheckCircle2 className="w-3 h-3" />
-                    Cited
+                    CITED
                   </span>
                 )}
               </div>
 
-              {/* Modality Badges */}
-              <div className="flex flex-wrap gap-1.5 mt-2.5">
+              {/* Modality & Confidence Pills */}
+              <div className="flex flex-wrap gap-1.5 mt-3">
                 {isHybrid ? (
-                  <span className="text-[10px] font-medium px-2 py-0.5 rounded-full bg-violet-500/15 text-violet-300 border border-violet-500/30">
-                    Hybrid Consensus (Dense + BM25)
+                  <span
+                    className="font-mono-tech text-[10px] font-semibold px-2 py-0.5 rounded-md"
+                    style={{
+                      backgroundColor: 'var(--marine-soft)',
+                      color: 'var(--marine)',
+                      border: '1px solid var(--marine-border)',
+                    }}
+                  >
+                    Hybrid Consensus · Dense + BM25
                   </span>
                 ) : (
                   cite.retrieval_methods.map((m) => (
                     <span
                       key={m}
-                      className="text-[10px] font-medium px-2 py-0.5 rounded-full bg-slate-800 text-slate-300 border border-slate-700 uppercase"
+                      className="font-mono-tech text-[10px] font-semibold px-2 py-0.5 rounded-md uppercase"
+                      style={{
+                        backgroundColor: 'var(--bg-tray)',
+                        color: 'var(--ink-secondary)',
+                      }}
                     >
                       {m}
                     </span>
                   ))
                 )}
-                <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-slate-800/80 text-slate-300">
-                  Final: {(cite.final_score * 100).toFixed(0)}%
+
+                <span
+                  className="font-mono-tech text-[10px] font-semibold px-2 py-0.5 rounded-md ml-auto"
+                  style={{
+                    backgroundColor: 'var(--bg-surface-2)',
+                    border: '1px solid var(--border-subtle)',
+                    color: 'var(--ink-primary)',
+                  }}
+                >
+                  {(cite.final_score * 100).toFixed(0)}% Match
                 </span>
               </div>
 
-              {/* Verbatim Supporting Snippet */}
-              <blockquote className="mt-3 pl-2.5 border-l-2 border-indigo-500/50 text-xs text-slate-300 leading-relaxed whitespace-pre-wrap">
+              {/* Verbatim Archival Quote */}
+              <blockquote
+                className="mt-3.5 px-3 py-2.5 rounded-r-xl text-[12px] leading-relaxed whitespace-pre-wrap"
+                style={{
+                  backgroundColor: 'var(--bg-surface-2)',
+                  borderLeft: '3px solid var(--accent)',
+                  color: 'var(--ink-secondary)',
+                }}
+              >
                 {cite.snippet}
               </blockquote>
 
-              {/* Transparent Retrieval Score Breakdown */}
-              <div className="mt-3 pt-2.5 border-t border-slate-800/80 space-y-2">
-                <ScoreBar label="Dense Cosine" value={cite.dense_score} max={1} accent="bg-sky-500" />
-                <ScoreBar label="BM25 Lexical" value={cite.sparse_score} max={15} accent="bg-amber-500" />
-                <ScoreBar label="RRF Fusion" value={cite.rrf_score} max={0.03} accent="bg-violet-500" />
-                <ScoreBar label="Cross-Encoder Rerank" value={cite.rerank_score} max={1} accent="bg-emerald-500" />
+              {/* Transparent Retrieval Score Meters */}
+              <div
+                className="mt-3.5 pt-3 space-y-2"
+                style={{ borderTop: '1px solid var(--border-subtle)' }}
+              >
+                <ScoreMeter label="Dense Cosine" value={cite.dense_score} max={1} color="var(--marine)" />
+                <ScoreMeter label="BM25 Lexical" value={cite.sparse_score} max={15} color="var(--ochre)" />
+                <ScoreMeter label="RRF Fusion" value={cite.rrf_score} max={0.03} color="var(--accent)" />
+                <ScoreMeter label="Cross-Encoder Rerank" value={cite.rerank_score} max={1} color="var(--pine)" />
               </div>
             </div>
           );

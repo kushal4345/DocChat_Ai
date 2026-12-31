@@ -1,48 +1,134 @@
 /**
  * ============================================================================
- * STREAMING AGENTIC RAG CHAT PANEL WITH CLICKABLE INLINE CITATIONS `[1]`
+ * EDITORIAL RESEARCH STUDIO CHAT DESK (Typeset Citations + Live Trace + Deck)
  * ============================================================================
- * Renders the multi-turn conversation, live AgentTraceView, interactive `[1]`
- * citation pills (clicking opens & focuses that exact source in SourceDrawer),
- * Self-RAG Faithfulness badge, Cache Hit badge, and latency/token telemetry!
+ * Features:
+ * - Editorial hero landing state with interactive live RAG pipeline ribbon
+ *   and numbered archival prompt specimen cards
+ * - Lightweight Markdown + interactive Vermilion `[1]` citation pill renderer
+ * - Physical provenance & cache stamps (Self-RAG, Redis Semantic Cache, KV Cache)
+ * - Floating architectural composer deck with scope indicator & RAG Lab trigger
  */
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import {
+  ArrowRight,
+  ArrowUp,
   BookOpen,
-  Bot,
+  Check,
   CheckCircle2,
   Clock,
-  Send,
+  Copy,
+  CornerDownLeft,
+  SlidersHorizontal,
   Sparkles,
   Trash2,
-  User,
   Zap,
 } from 'lucide-react';
-import type { ChatTurn, Citation } from '../types/rag';
+import type { ChatTurn, Citation, DocumentRecord, RetrievalConfig } from '../types/rag';
 import { AgentTraceView } from './AgentTraceView';
 
 interface ChatPanelProps {
   turns: ChatTurn[];
   isStreaming: boolean;
-  hasDocuments: boolean;
+  documents: DocumentRecord[];
+  selectedDocIds: string[];
+  config: RetrievalConfig;
   onSend: (query: string) => void;
   onClearChat: () => void;
   onInspectCitation: (citations: Citation[], index: number) => void;
+  onOpenRagLab: () => void;
 }
 
-const STARTER_PROMPTS = [
-  'How does Reciprocal Rank Fusion (RRF) combine BM25 and dense vectors, and why is k=60 used?',
-  'Explain Parent-Child (Small-to-Big) chunking and Contextual Retrieval enrichment.',
-  'Compare Map-Reduce vs Iterative Refine summarization in terms of latency and citation accuracy.',
-  'What is Lost-in-the-Middle reordering and how does Self-RAG prevent hallucinations?',
+const PROMPT_SPECIMENS = [
+  {
+    num: '01',
+    kicker: 'HYBRID FUSION',
+    prompt: 'How does Reciprocal Rank Fusion (RRF) combine BM25 and dense vectors, and why is k=60 used?',
+  },
+  {
+    num: '02',
+    kicker: 'SMALL-TO-BIG CHUNKING',
+    prompt: 'Explain Parent-Child chunking and how Contextual Retrieval enrichment boosts recall.',
+  },
+  {
+    num: '03',
+    kicker: 'LONG-DOC PRESS',
+    prompt: 'Compare Map-Reduce vs Iterative Refine summarization in terms of latency and citation accuracy.',
+  },
+  {
+    num: '04',
+    kicker: 'HALLUCINATION DEFENSE',
+    prompt: 'What is Lost-in-the-Middle reordering and how does Self-RAG verify groundedness?',
+  },
 ];
 
 /**
- * Render assistant text turning every `[1]`, `[2]` marker into a clickable
- * glowing citation badge linked straight to the corresponding Citation object!
+ * Render inline markdown (`**bold**`, `` `code` ``) and interactive `[N]`
+ * archival citation markers cleanly with zero external markdown bloat.
  */
-function CitedMessageText({
+function renderInlineSegments(
+  line: string,
+  citations: Citation[],
+  onClickCitation: (index: number) => void,
+): ReactNode[] {
+  const tokenRegex = /(\[\d+\]|\*\*[^*]+\*\*|`[^`]+`)/g;
+  const parts = line.split(tokenRegex);
+
+  return parts.map((part, idx) => {
+    const citeMatch = /^\[(\d+)\]$/.exec(part);
+    if (citeMatch) {
+      const num = Number(citeMatch[1]);
+      const cite = citations.find((c) => c.index === num);
+      if (cite) {
+        return (
+          <button
+            key={idx}
+            type="button"
+            onClick={() => onClickCitation(num)}
+            title={`${cite.document_name} · ${cite.section_title} (p.${cite.page_number})`}
+            className="inline-flex items-center justify-center mx-0.5 px-1.5 py-[1px] rounded font-mono-tech text-[10.5px] font-bold align-baseline transition-transform hover:-translate-y-[1px] cursor-pointer"
+            style={{
+              backgroundColor: 'var(--accent-soft)',
+              color: 'var(--accent)',
+              border: '1px solid var(--border-accent)',
+            }}
+          >
+            {num}
+          </button>
+        );
+      }
+    }
+
+    if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
+      return (
+        <strong key={idx} className="font-semibold" style={{ color: 'var(--ink-primary)' }}>
+          {part.slice(2, -2)}
+        </strong>
+      );
+    }
+
+    if (part.startsWith('`') && part.endsWith('`') && part.length > 2) {
+      return (
+        <code
+          key={idx}
+          className="font-mono-tech text-[12px] px-1.5 py-0.5 rounded"
+          style={{
+            backgroundColor: 'var(--bg-code)',
+            border: '1px solid var(--border-subtle)',
+            color: 'var(--ink-primary)',
+          }}
+        >
+          {part.slice(1, -1)}
+        </code>
+      );
+    }
+
+    return <span key={idx}>{part}</span>;
+  });
+}
+
+function TypesetAnswer({
   text,
   citations,
   onClickCitation,
@@ -51,29 +137,44 @@ function CitedMessageText({
   citations: Citation[];
   onClickCitation: (index: number) => void;
 }) {
-  const parts = text.split(/(\[\d+\])/g);
+  const lines = text.split('\n');
   return (
-    <div className="text-sm text-slate-200 leading-relaxed whitespace-pre-wrap break-words">
-      {parts.map((part, idx) => {
-        const match = /^\[(\d+)\]$/.exec(part);
-        if (match) {
-          const num = Number(match[1]);
-          const cite = citations.find((c) => c.index === num);
-          if (cite) {
-            return (
-              <button
-                key={idx}
-                type="button"
-                onClick={() => onClickCitation(num)}
-                title={`${cite.document_name} · ${cite.section_title} (p.${cite.page_number})`}
-                className="inline-flex items-center mx-0.5 px-1.5 py-0.2 rounded bg-indigo-500/20 hover:bg-indigo-500/40 border border-indigo-400/40 text-indigo-300 font-mono text-[11px] font-semibold transition-colors cursor-pointer align-baseline"
-              >
-                [{num}]
-              </button>
-            );
-          }
+    <div className="space-y-2 text-[14.5px] leading-[1.72]" style={{ color: 'var(--ink-primary)' }}>
+      {lines.map((line, idx) => {
+        const trimmed = line.trim();
+        if (!trimmed) return <div key={idx} className="h-1" />;
+
+        if (trimmed.startsWith('### ')) {
+          return (
+            <h4 key={idx} className="font-serif-display text-xl pt-2" style={{ color: 'var(--ink-primary)' }}>
+              {renderInlineSegments(trimmed.slice(4), citations, onClickCitation)}
+            </h4>
+          );
         }
-        return <span key={idx}>{part}</span>;
+        if (trimmed.startsWith('## ') || trimmed.startsWith('# ')) {
+          const content = trimmed.replace(/^#{1,2}\s+/, '');
+          return (
+            <h3 key={idx} className="font-serif-display text-2xl pt-2" style={{ color: 'var(--ink-primary)' }}>
+              {renderInlineSegments(content, citations, onClickCitation)}
+            </h3>
+          );
+        }
+
+        if (/^[-*•]\s+/.test(trimmed)) {
+          return (
+            <div key={idx} className="flex items-start gap-2.5 pl-1">
+              <span
+                className="mt-[9px] w-1.5 h-1.5 rounded-full shrink-0"
+                style={{ backgroundColor: 'var(--accent)' }}
+              />
+              <p className="flex-1">
+                {renderInlineSegments(trimmed.replace(/^[-*•]\s+/, ''), citations, onClickCitation)}
+              </p>
+            </div>
+          );
+        }
+
+        return <p key={idx}>{renderInlineSegments(line, citations, onClickCitation)}</p>;
       })}
     </div>
   );
@@ -82,12 +183,16 @@ function CitedMessageText({
 export function ChatPanel({
   turns,
   isStreaming,
-  hasDocuments,
+  documents,
+  selectedDocIds,
+  config,
   onSend,
   onClearChat,
   onInspectCitation,
+  onOpenRagLab,
 }: ChatPanelProps) {
   const [input, setInput] = useState('');
+  const [copiedId, setCopiedId] = useState<string | null>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -101,190 +206,453 @@ export function ChatPanel({
     onSend(q);
   };
 
+  const handleCopy = async (id: string, text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedId(id);
+      setTimeout(() => setCopiedId((curr) => (curr === id ? null : curr)), 1500);
+    } catch {
+      // Clipboard API unavailable
+    }
+  };
+
+  const pipelineNodes = [
+    { label: 'Redis L1', active: config.enable_semantic_cache, tone: 'var(--ochre)' },
+    { label: `${config.retrieval_mode.toUpperCase()} RRF`, active: true, tone: 'var(--marine)' },
+    { label: config.reranker_backend.toUpperCase(), active: config.reranker_backend !== 'none', tone: 'var(--accent)' },
+    { label: 'CRAG', active: config.enable_crag, tone: 'var(--ochre)' },
+    { label: 'KV Prefix', active: true, tone: 'var(--marine)' },
+    { label: 'Self-RAG', active: config.enable_self_rag, tone: 'var(--pine)' },
+  ];
+
+  const scopeLabel =
+    selectedDocIds.length > 0
+      ? `Scoped to ${selectedDocIds.length} doc${selectedDocIds.length > 1 ? 's' : ''}`
+      : documents.length > 0
+        ? `Searching all ${documents.length} archived doc${documents.length > 1 ? 's' : ''}`
+        : 'No documents indexed yet';
+
   return (
     <div className="flex-1 flex flex-col min-w-0 h-full">
-      {/* Message stream */}
-      <div className="flex-1 overflow-y-auto px-6 py-5 space-y-6">
+      {/* Main Scrollable Reading Canvas */}
+      <div className="flex-1 overflow-y-auto px-6 md:px-10 py-8">
         {turns.length === 0 ? (
-          <div className="max-w-2xl mx-auto pt-10 space-y-6">
-            <div className="text-center space-y-2">
-              <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-indigo-500/15 border border-indigo-500/30 text-indigo-300 text-xs font-medium">
-                <Sparkles className="w-3.5 h-3.5" />
-                Agentic RAG · Hybrid Search · Cross-Encoder Rerank · CRAG · Self-RAG
+          <div className="max-w-3xl mx-auto pt-4 md:pt-8 space-y-8 animate-rise">
+            {/* Editorial Masthead Hero */}
+            <div className="space-y-4">
+              <div className="inline-flex items-center gap-2 font-mono-tech text-[10.5px] uppercase tracking-[0.16em]" style={{ color: 'var(--accent)' }}>
+                <span className="w-5 h-px" style={{ backgroundColor: 'var(--accent)' }} />
+                Neon Postgres · Upstash Redis · Prompt Caching
               </div>
-              <h2 className="text-2xl font-bold text-slate-100">
-                Chat with Your Documents — With Full Provenance
+
+              <h2 className="font-serif-display text-4xl md:text-[52px] leading-[1.05] tracking-tight">
+                Interrogate your archive{' '}
+                <span className="italic" style={{ color: 'var(--accent)' }}>
+                  with verifiable provenance.
+                </span>
               </h2>
-              <p className="text-sm text-slate-400">
-                {hasDocuments
-                  ? 'Ask any question below and inspect every retrieval step, score, and clickable citation.'
-                  : 'Load the built-in sample documents or upload your own PDF/DOCX/MD files in the sidebar to begin.'}
+
+              <p className="text-sm md:text-[15px] leading-relaxed max-w-2xl" style={{ color: 'var(--ink-secondary)' }}>
+                {documents.length > 0
+                  ? 'Every claim is grounded in parent-expanded passages, cross-encoder reranked, checked by Self-RAG, and clickable down to its exact dense, BM25, and RRF score.'
+                  : 'Upload PDF, DOCX, or Markdown documents in the left folio drawer — or click Samples to load our built-in technical monographs.'}
               </p>
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
-              {STARTER_PROMPTS.map((prompt) => (
-                <button
-                  key={prompt}
-                  type="button"
-                  onClick={() => submit(prompt)}
-                  className="text-left p-3.5 rounded-xl border border-slate-800 bg-slate-900/60 hover:bg-slate-900 hover:border-indigo-500/50 text-xs text-slate-300 leading-relaxed transition-all cursor-pointer"
+            {/* Interactive Live Architecture Ribbon */}
+            <button
+              type="button"
+              onClick={onOpenRagLab}
+              className="w-full paper-card rounded-2xl p-4 text-left transition-all cursor-pointer group"
+              title="Click to tune RAG Lab pipeline switches"
+            >
+              <div className="flex items-center justify-between mb-3">
+                <span
+                  className="font-mono-tech text-[10px] font-semibold uppercase tracking-[0.15em]"
+                  style={{ color: 'var(--ink-muted)' }}
                 >
-                  {prompt}
-                </button>
-              ))}
+                  Active Execution Graph
+                </span>
+                <span
+                  className="inline-flex items-center gap-1 font-mono-tech text-[10.5px] font-semibold"
+                  style={{ color: 'var(--accent)' }}
+                >
+                  <SlidersHorizontal className="w-3 h-3" />
+                  Tune in RAG Lab
+                </span>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                {pipelineNodes.map((node, i) => (
+                  <div key={node.label} className="inline-flex items-center gap-2">
+                    <span
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg font-mono-tech text-[11px] font-semibold"
+                      style={{
+                        backgroundColor: node.active ? 'var(--bg-surface-2)' : 'transparent',
+                        border: `1px solid ${node.active ? 'var(--border-strong)' : 'var(--border-subtle)'}`,
+                        color: node.active ? 'var(--ink-primary)' : 'var(--ink-faint)',
+                        opacity: node.active ? 1 : 0.65,
+                      }}
+                    >
+                      <span
+                        className="w-1.5 h-1.5 rounded-full"
+                        style={{
+                          backgroundColor: node.active ? node.tone : 'var(--ink-faint)',
+                        }}
+                      />
+                      {node.label}
+                    </span>
+                    {i < pipelineNodes.length - 1 && (
+                      <ArrowRight className="w-3 h-3" style={{ color: 'var(--ink-faint)' }} />
+                    )}
+                  </div>
+                ))}
+              </div>
+            </button>
+
+            {/* 2x2 Editorial Prompt Specimens */}
+            <div className="space-y-3">
+              <div
+                className="font-mono-tech text-[10px] font-semibold uppercase tracking-[0.16em]"
+                style={{ color: 'var(--ink-muted)' }}
+              >
+                Curated Research Prompts
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+                {PROMPT_SPECIMENS.map((item) => (
+                  <button
+                    key={item.num}
+                    type="button"
+                    onClick={() => submit(item.prompt)}
+                    className="paper-card rounded-2xl p-4 text-left transition-all hover:-translate-y-0.5 cursor-pointer group"
+                    onMouseEnter={(e) => {
+                      e.currentTarget.style.borderColor = 'var(--accent)';
+                    }}
+                    onMouseLeave={(e) => {
+                      e.currentTarget.style.borderColor = 'var(--border-subtle)';
+                    }}
+                  >
+                    <div className="flex items-center justify-between mb-2">
+                      <span
+                        className="font-mono-tech text-[10px] font-bold tracking-[0.14em]"
+                        style={{ color: 'var(--accent)' }}
+                      >
+                        {item.num} · {item.kicker}
+                      </span>
+                      <ArrowRight
+                        className="w-3.5 h-3.5 transition-transform group-hover:translate-x-1"
+                        style={{ color: 'var(--ink-muted)' }}
+                      />
+                    </div>
+                    <p className="text-[13px] leading-relaxed font-medium" style={{ color: 'var(--ink-primary)' }}>
+                      {item.prompt}
+                    </p>
+                  </button>
+                ))}
+              </div>
             </div>
           </div>
         ) : (
-          turns.map((turn) => {
-            const isUser = turn.role === 'user';
-            const resp = turn.response;
-            const steps = resp?.trace ?? turn.liveSteps ?? [];
-            const citations = resp?.citations ?? [];
+          <div className="max-w-3xl mx-auto space-y-6 pb-4">
+            {turns.map((turn) => {
+              const isUser = turn.role === 'user';
+              const resp = turn.response;
+              const steps = resp?.trace ?? turn.liveSteps ?? [];
+              const citations = resp?.citations ?? [];
 
-            return (
-              <div key={turn.id} className={`flex gap-3 max-w-4xl mx-auto ${isUser ? 'justify-end' : ''}`}>
-                {!isUser && (
-                  <div className="w-8 h-8 rounded-xl bg-indigo-500/15 border border-indigo-500/30 flex items-center justify-center shrink-0 mt-1">
-                    <Bot className="w-4 h-4 text-indigo-400" />
-                  </div>
-                )}
-
-                <div className={`min-w-0 ${isUser ? 'max-w-xl' : 'flex-1'}`}>
-                  {isUser ? (
-                    <div className="rounded-2xl rounded-tr-sm bg-indigo-600 text-white px-4 py-3 text-sm leading-relaxed">
+              if (isUser) {
+                return (
+                  <div key={turn.id} className="flex justify-end animate-rise">
+                    <div
+                      className="max-w-xl rounded-2xl rounded-br-sm px-5 py-3.5 text-[14px] font-medium leading-relaxed"
+                      style={{
+                        backgroundColor: 'var(--ink-primary)',
+                        color: 'var(--bg-surface)',
+                        boxShadow: 'var(--shadow-card)',
+                      }}
+                    >
                       {turn.content}
                     </div>
-                  ) : (
-                    <div className="rounded-2xl rounded-tl-sm border border-slate-800 bg-slate-900/60 p-4">
-                      {/* Live or completed Agentic Pipeline Trace */}
-                      <AgentTraceView steps={steps} isStreaming={turn.isStreaming} />
+                  </div>
+                );
+              }
 
-                      {/* Answer Body with Interactive [1] Citations */}
-                      {turn.content ? (
-                        <CitedMessageText
-                          text={turn.content}
-                          citations={citations}
-                          onClickCitation={(idx) => onInspectCitation(citations, idx)}
-                        />
-                      ) : (
-                        <div className="text-xs text-slate-400 animate-pulse">
-                          Executing Agentic RAG pipeline...
-                        </div>
-                      )}
-
-                      {/* Footer Metadata Badges & Source Pills */}
+              return (
+                <article
+                  key={turn.id}
+                  className="paper-card rounded-2xl p-6 animate-rise"
+                >
+                  {/* Editorial Card Header */}
+                  <div
+                    className="flex items-center justify-between pb-3 mb-4"
+                    style={{ borderBottom: '1px solid var(--border-subtle)' }}
+                  >
+                    <div className="flex items-center gap-2">
+                      <span
+                        className="w-2 h-2 rounded-full"
+                        style={{
+                          backgroundColor: turn.isStreaming ? 'var(--accent)' : 'var(--pine)',
+                        }}
+                      />
+                      <span
+                        className="font-mono-tech text-[10.5px] font-semibold uppercase tracking-[0.14em]"
+                        style={{ color: 'var(--ink-muted)' }}
+                      >
+                        {turn.isStreaming ? 'Synthesizing Response' : 'Verified Research Brief'}
+                      </span>
                       {resp && (
-                        <div className="mt-4 pt-3 border-t border-slate-800/80 space-y-2.5">
-                          {citations.length > 0 && (
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              <span className="text-[11px] text-slate-500 mr-1 inline-flex items-center gap-1">
-                                <BookOpen className="w-3 h-3" /> Sources:
-                              </span>
-                              {citations.map((c) => (
-                                <button
-                                  key={`${c.chunk_id}-${c.index}`}
-                                  type="button"
-                                  onClick={() => onInspectCitation(citations, c.index)}
-                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-950 hover:bg-indigo-500/15 border border-slate-800 hover:border-indigo-500/40 text-[11px] text-slate-300 transition-colors cursor-pointer"
-                                >
-                                  <span className="font-mono font-bold text-indigo-400">[{c.index}]</span>
-                                  <span className="max-w-[160px] truncate">{c.document_name}</span>
-                                  <span className="text-slate-500">p.{c.page_number}</span>
-                                </button>
-                              ))}
-                            </div>
-                          )}
-
-                          <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-400">
-                            <span className="px-2 py-0.5 rounded bg-slate-800 font-mono text-sky-300">
-                              route: {resp.route}
-                            </span>
-                            {resp.cache_hit && (
-                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30">
-                                <Zap className="w-3 h-3" />
-                                Redis Semantic Cache Hit
-                              </span>
-                            )}
-                            {(resp.cached_tokens ?? 0) > 0 && (
-                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-violet-500/15 text-violet-300 border border-violet-500/30 font-mono">
-                                <Sparkles className="w-3 h-3" />
-                                Prompt Cache: {(resp.cached_tokens ?? 0).toLocaleString()} tok saved
-                              </span>
-                            )}
-                            {resp.verification && (
-                              <span
-                                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border ${
-                                  resp.verification.is_grounded
-                                    ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30'
-                                    : 'bg-rose-500/10 text-rose-300 border-rose-500/30'
-                                }`}
-                              >
-                                <CheckCircle2 className="w-3 h-3" />
-                                Faithfulness {(resp.verification.faithfulness_score * 100).toFixed(0)}%
-                                {resp.verification.regenerated ? ' (Self-Corrected)' : ''}
-                              </span>
-                            )}
-                            <span className="inline-flex items-center gap-1 font-mono text-slate-500 ml-auto">
-                              <Clock className="w-3 h-3" />
-                              {resp.total_latency_ms.toFixed(0)} ms ·{' '}
-                              {(resp.prompt_tokens + resp.completion_tokens).toLocaleString()} tok
-                            </span>
-                          </div>
-                        </div>
+                        <span
+                          className="font-mono-tech text-[10px] px-2 py-0.5 rounded"
+                          style={{
+                            backgroundColor: 'var(--marine-soft)',
+                            color: 'var(--marine)',
+                          }}
+                        >
+                          {resp.route}
+                        </span>
                       )}
                     </div>
-                  )}
-                </div>
 
-                {isUser && (
-                  <div className="w-8 h-8 rounded-xl bg-slate-800 border border-slate-700 flex items-center justify-center shrink-0 mt-1">
-                    <User className="w-4 h-4 text-slate-300" />
+                    {turn.content && !turn.isStreaming && (
+                      <button
+                        type="button"
+                        onClick={() => handleCopy(turn.id, turn.content)}
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded-lg font-mono-tech text-[10.5px] transition-colors cursor-pointer"
+                        style={{ color: 'var(--ink-muted)' }}
+                        onMouseEnter={(e) => {
+                          e.currentTarget.style.backgroundColor = 'var(--bg-surface-hover)';
+                        }}
+                        onMouseLeave={(e) => {
+                          e.currentTarget.style.backgroundColor = 'transparent';
+                        }}
+                      >
+                        {copiedId === turn.id ? (
+                          <>
+                            <Check className="w-3 h-3" style={{ color: 'var(--pine)' }} />
+                            <span style={{ color: 'var(--pine)' }}>Copied</span>
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="w-3 h-3" />
+                            <span>Copy</span>
+                          </>
+                        )}
+                      </button>
+                    )}
                   </div>
-                )}
-              </div>
-            );
-          })
+
+                  {/* Live or Completed Pipeline Trace */}
+                  <AgentTraceView steps={steps} isStreaming={turn.isStreaming} />
+
+                  {/* Typeset Answer Body */}
+                  {turn.content ? (
+                    <TypesetAnswer
+                      text={turn.content}
+                      citations={citations}
+                      onClickCitation={(idx) => onInspectCitation(citations, idx)}
+                    />
+                  ) : (
+                    <div
+                      className="flex items-center gap-2 py-2 font-mono-tech text-xs"
+                      style={{ color: 'var(--ink-muted)' }}
+                    >
+                      <span
+                        className="w-2 h-2 rounded-full live-dot"
+                        style={{ backgroundColor: 'var(--accent)' }}
+                      />
+                      Querying Neon Postgres, Qdrant &amp; BM25...
+                    </div>
+                  )}
+
+                  {/* Provenance Sources & Telemetry Stamps */}
+                  {resp && (
+                    <div
+                      className="mt-5 pt-4 space-y-3"
+                      style={{ borderTop: '1px solid var(--border-subtle)' }}
+                    >
+                      {citations.length > 0 && (
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span
+                            className="font-mono-tech text-[10px] uppercase tracking-[0.12em] mr-1 inline-flex items-center gap-1"
+                            style={{ color: 'var(--ink-muted)' }}
+                          >
+                            <BookOpen className="w-3 h-3" />
+                            Citations
+                          </span>
+                          {citations.map((c) => (
+                            <button
+                              key={`${c.chunk_id}-${c.index}`}
+                              type="button"
+                              onClick={() => onInspectCitation(citations, c.index)}
+                              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] transition-all cursor-pointer"
+                              style={{
+                                backgroundColor: 'var(--bg-surface-2)',
+                                border: '1px solid var(--border-subtle)',
+                                color: 'var(--ink-primary)',
+                              }}
+                              onMouseEnter={(e) => {
+                                e.currentTarget.style.borderColor = 'var(--accent)';
+                              }}
+                              onMouseLeave={(e) => {
+                                e.currentTarget.style.borderColor = 'var(--border-subtle)';
+                              }}
+                            >
+                              <span
+                                className="font-mono-tech font-bold text-[10.5px]"
+                                style={{ color: 'var(--accent)' }}
+                              >
+                                [{c.index}]
+                              </span>
+                              <span className="max-w-[150px] truncate font-medium">
+                                {c.document_name}
+                              </span>
+                              <span className="font-mono-tech text-[10px]" style={{ color: 'var(--ink-muted)' }}>
+                                p.{c.page_number}
+                              </span>
+                            </button>
+                          ))}
+                        </div>
+                      )}
+
+                      <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                        {resp.cache_hit && (
+                          <span
+                            className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full font-mono-tech text-[10.5px] font-semibold"
+                            style={{
+                              backgroundColor: 'var(--ochre-soft)',
+                              color: 'var(--ochre)',
+                              border: '1px solid var(--ochre-border)',
+                            }}
+                          >
+                            <Zap className="w-3 h-3" />
+                            Redis L1 Semantic Hit
+                          </span>
+                        )}
+
+                        {(resp.cached_tokens ?? 0) > 0 && (
+                          <span
+                            className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full font-mono-tech text-[10.5px] font-semibold"
+                            style={{
+                              backgroundColor: 'var(--marine-soft)',
+                              color: 'var(--marine)',
+                              border: '1px solid var(--marine-border)',
+                            }}
+                          >
+                            <Sparkles className="w-3 h-3" />
+                            KV Cache: {(resp.cached_tokens ?? 0).toLocaleString()} tok saved
+                          </span>
+                        )}
+
+                        {resp.verification && (
+                          <span
+                            className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full font-mono-tech text-[10.5px] font-semibold"
+                            style={
+                              resp.verification.is_grounded
+                                ? {
+                                    backgroundColor: 'var(--pine-soft)',
+                                    color: 'var(--pine)',
+                                    border: '1px solid var(--pine-border)',
+                                  }
+                                : {
+                                    backgroundColor: 'var(--crimson-soft)',
+                                    color: 'var(--crimson)',
+                                    border: '1px solid rgba(180, 35, 44, 0.3)',
+                                  }
+                            }
+                          >
+                            <CheckCircle2 className="w-3 h-3" />
+                            Faithfulness {(resp.verification.faithfulness_score * 100).toFixed(0)}%
+                            {resp.verification.regenerated ? ' · Self-Corrected' : ''}
+                          </span>
+                        )}
+
+                        <span
+                          className="inline-flex items-center gap-1 font-mono-tech text-[10.5px] ml-auto"
+                          style={{ color: 'var(--ink-muted)' }}
+                        >
+                          <Clock className="w-3 h-3" />
+                          {resp.total_latency_ms.toFixed(0)} ms ·{' '}
+                          {(resp.prompt_tokens + resp.completion_tokens).toLocaleString()} tok
+                        </span>
+                      </div>
+                    </div>
+                  )}
+                </article>
+              );
+            })}
+            <div ref={bottomRef} />
+          </div>
         )}
-        <div ref={bottomRef} />
       </div>
 
-      {/* Bottom Composer */}
-      <div className="border-t border-slate-800 bg-slate-900/70 px-6 py-3.5">
-        <div className="max-w-4xl mx-auto flex items-center gap-2">
-          {turns.length > 0 && (
+      {/* Floating Architectural Composer Deck */}
+      <div className="px-6 md:px-10 pb-5 pt-2 shrink-0">
+        <div className="max-w-3xl mx-auto paper-elevated rounded-2xl p-2.5 space-y-2">
+          {/* Micro Telemetry Bar inside Composer */}
+          <div className="flex items-center justify-between px-2 pt-0.5 text-[10.5px] font-mono-tech">
+            <span style={{ color: 'var(--ink-muted)' }}>{scopeLabel}</span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={onOpenRagLab}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md transition-colors cursor-pointer"
+                style={{
+                  backgroundColor: 'var(--bg-tray)',
+                  color: 'var(--ink-secondary)',
+                }}
+              >
+                <SlidersHorizontal className="w-2.5 h-2.5" style={{ color: 'var(--accent)' }} />
+                {config.retrieval_mode} · {config.reranker_backend}
+              </button>
+              {turns.length > 0 && (
+                <button
+                  type="button"
+                  onClick={onClearChat}
+                  disabled={isStreaming}
+                  title="Clear session memory"
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md transition-colors disabled:opacity-40 cursor-pointer"
+                  style={{ color: 'var(--crimson)' }}
+                >
+                  <Trash2 className="w-3 h-3" />
+                  Clear
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <input
+              type="text"
+              value={input}
+              onChange={(e) => setInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !e.shiftKey) {
+                  e.preventDefault();
+                  submit();
+                }
+              }}
+              placeholder="Ask anything across your archive — supports comparisons, multi-hop queries & summaries..."
+              className="flex-1 bg-transparent px-3 py-2 text-sm focus:outline-none"
+              style={{ color: 'var(--ink-primary)' }}
+            />
             <button
               type="button"
-              onClick={onClearChat}
-              disabled={isStreaming}
-              title="Clear conversation memory"
-              className="p-2.5 rounded-xl border border-slate-800 bg-slate-950 text-slate-400 hover:text-rose-400 hover:border-rose-500/40 disabled:opacity-40 transition-colors cursor-pointer"
+              onClick={() => submit()}
+              disabled={!input.trim() || isStreaming}
+              className="px-4 py-2.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 transition-all disabled:opacity-35 cursor-pointer shrink-0"
+              style={{
+                backgroundColor: 'var(--accent)',
+                color: 'var(--accent-ink)',
+              }}
             >
-              <Trash2 className="w-4 h-4" />
+              <span>Ask</span>
+              {isStreaming ? (
+                <ArrowUp className="w-3.5 h-3.5 animate-bounce" />
+              ) : (
+                <CornerDownLeft className="w-3.5 h-3.5" />
+              )}
             </button>
-          )}
-          <input
-            type="text"
-            value={input}
-            onChange={(e) => setInput(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' && !e.shiftKey) {
-                e.preventDefault();
-                submit();
-              }
-            }}
-            placeholder="Ask a question across your documents (supports multi-hop, comparison, and citations)..."
-            className="flex-1 rounded-xl bg-slate-950 border border-slate-800 px-4 py-2.5 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-indigo-500"
-          />
-          <button
-            type="button"
-            onClick={() => submit()}
-            disabled={!input.trim() || isStreaming}
-            className="px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-sm font-semibold text-white inline-flex items-center gap-1.5 transition-colors cursor-pointer"
-          >
-            <Send className="w-4 h-4" />
-            Send
-          </button>
+          </div>
         </div>
       </div>
     </div>

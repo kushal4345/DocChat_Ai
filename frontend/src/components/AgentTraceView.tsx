@@ -1,20 +1,18 @@
 /**
  * ============================================================================
- * LIVE AGENTIC RAG PIPELINE TRACE VISUALIZER
+ * LIVE AGENTIC RAG PIPELINE TRACE TIMELINE (Proportional Latency Instrument)
  * ============================================================================
- * Displays each stage executed by the backend AgenticRAGOrchestrator in real
- * time (Guardrail -> Semantic Cache -> Adaptive Router -> Query Transform ->
- * Hybrid Search & Rerank -> CRAG -> Context Engineering -> Generate -> Self-RAG)
- * with per-stage latencies and expandable details so learners can SEE every RAG
- * concept execute step-by-step!
+ * Displays each stage executed by AgenticRAGOrchestrator in real time with:
+ * - Proportional horizontal latency ribbon visible even when collapsed
+ * - Architectural vertical timeline rail with stage badges & exact ms timings
  */
 
 import { useState } from 'react';
 import {
-  Brain,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  Cpu,
   Database,
   FileSearch,
   GitBranch,
@@ -30,27 +28,60 @@ interface AgentTraceViewProps {
   isStreaming?: boolean;
 }
 
-function stageMeta(stage: string): { icon: typeof Brain; color: string } {
+function stageTone(stage: string): {
+  icon: typeof Cpu;
+  accent: string;
+  soft: string;
+  border: string;
+} {
   switch (stage) {
     case 'guardrail':
-      return { icon: ShieldCheck, color: 'text-emerald-400 bg-emerald-500/10 border-emerald-500/30' };
+    case 'self_rag':
+      return {
+        icon: stage === 'guardrail' ? ShieldCheck : CheckCircle2,
+        accent: 'var(--pine)',
+        soft: 'var(--pine-soft)',
+        border: 'var(--pine-border)',
+      };
     case 'cache':
-      return { icon: Zap, color: 'text-amber-400 bg-amber-500/10 border-amber-500/30' };
+    case 'crag':
+      return {
+        icon: stage === 'cache' ? Zap : FileSearch,
+        accent: 'var(--ochre)',
+        soft: 'var(--ochre-soft)',
+        border: 'var(--ochre-border)',
+      };
     case 'router':
-      return { icon: GitBranch, color: 'text-sky-400 bg-sky-500/10 border-sky-500/30' };
-    case 'query_transform':
-      return { icon: Sparkles, color: 'text-violet-400 bg-violet-500/10 border-violet-500/30' };
     case 'hybrid_search':
     case 'compare_retrieval':
-      return { icon: Database, color: 'text-indigo-400 bg-indigo-500/10 border-indigo-500/30' };
-    case 'crag':
-      return { icon: FileSearch, color: 'text-orange-400 bg-orange-500/10 border-orange-500/30' };
     case 'context_build':
-      return { icon: Layers, color: 'text-cyan-400 bg-cyan-500/10 border-cyan-500/30' };
-    case 'self_rag':
-      return { icon: CheckCircle2, color: 'text-emerald-400 bg-emerald-500/10 border-emerald-500/30' };
+      return {
+        icon:
+          stage === 'router'
+            ? GitBranch
+            : stage === 'context_build'
+              ? Layers
+              : Database,
+        accent: 'var(--marine)',
+        soft: 'var(--marine-soft)',
+        border: 'var(--marine-border)',
+      };
+    case 'query_transform':
+    case 'generate':
+    case 'summarize':
+      return {
+        icon: Sparkles,
+        accent: 'var(--accent)',
+        soft: 'var(--accent-soft)',
+        border: 'var(--border-accent)',
+      };
     default:
-      return { icon: Brain, color: 'text-slate-300 bg-slate-800 border-slate-700' };
+      return {
+        icon: Cpu,
+        accent: 'var(--ink-secondary)',
+        soft: 'var(--bg-tray)',
+        border: 'var(--border-subtle)',
+      };
   }
 }
 
@@ -60,53 +91,145 @@ export function AgentTraceView({ steps, isStreaming }: AgentTraceViewProps) {
   if (steps.length === 0) return null;
 
   const totalStepMs = steps.reduce((acc, s) => acc + (s.duration_ms || 0), 0);
+  const safeTotal = Math.max(totalStepMs, 1);
 
   return (
-    <div className="mb-3 rounded-xl border border-slate-800 bg-slate-900/70 overflow-hidden">
+    <div
+      className="mb-4 rounded-xl overflow-hidden"
+      style={{
+        backgroundColor: 'var(--bg-surface-2)',
+        border: '1px solid var(--border-subtle)',
+      }}
+    >
       <button
         type="button"
         onClick={() => setExpanded((prev) => !prev)}
-        className="w-full flex items-center justify-between px-3.5 py-2.5 text-xs hover:bg-slate-800/60 transition-colors"
+        className="w-full px-3.5 py-2.5 flex flex-col gap-2 text-left transition-colors cursor-pointer"
+        onMouseEnter={(e) => {
+          e.currentTarget.style.backgroundColor = 'var(--bg-surface-hover)';
+        }}
+        onMouseLeave={(e) => {
+          e.currentTarget.style.backgroundColor = 'transparent';
+        }}
       >
-        <div className="flex items-center gap-2 text-slate-300 font-medium">
-          {expanded ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
-          <Brain className="w-3.5 h-3.5 text-indigo-400" />
-          <span>Agentic RAG Trace</span>
-          <span className="px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 font-mono">
-            {steps.length} stages
-          </span>
-          {isStreaming && (
-            <span className="inline-flex items-center gap-1 text-indigo-400 animate-pulse">
-              <span className="w-1.5 h-1.5 rounded-full bg-indigo-400" />
-              Running...
+        <div className="flex items-center justify-between gap-2 text-xs">
+          <div className="flex items-center gap-2 font-semibold" style={{ color: 'var(--ink-primary)' }}>
+            {expanded ? (
+              <ChevronDown className="w-3.5 h-3.5" style={{ color: 'var(--ink-muted)' }} />
+            ) : (
+              <ChevronRight className="w-3.5 h-3.5" style={{ color: 'var(--ink-muted)' }} />
+            )}
+            <span className="font-mono-tech text-[10.5px] uppercase tracking-[0.12em]">
+              Pipeline Trace
             </span>
-          )}
+            <span
+              className="font-mono-tech text-[10px] px-1.5 py-0.5 rounded"
+              style={{
+                backgroundColor: 'var(--bg-tray)',
+                color: 'var(--ink-secondary)',
+              }}
+            >
+              {steps.length} {steps.length === 1 ? 'stage' : 'stages'}
+            </span>
+            {isStreaming && (
+              <span
+                className="inline-flex items-center gap-1.5 font-mono-tech text-[10px] font-semibold"
+                style={{ color: 'var(--accent)' }}
+              >
+                <span
+                  className="w-1.5 h-1.5 rounded-full live-dot"
+                  style={{ backgroundColor: 'var(--accent)' }}
+                />
+                EXECUTING
+              </span>
+            )}
+          </div>
+
+          <span className="font-mono-tech text-[11px]" style={{ color: 'var(--ink-muted)' }}>
+            {totalStepMs.toFixed(0)} ms
+          </span>
         </div>
-        <span className="text-slate-500 font-mono">{totalStepMs.toFixed(0)} ms</span>
+
+        {/* Mini Proportional Latency Distribution Bar */}
+        <div
+          className="h-1.5 w-full rounded-full overflow-hidden flex gap-[2px]"
+          style={{ backgroundColor: 'var(--bg-tray)' }}
+        >
+          {steps.map((step) => {
+            const tone = stageTone(step.stage);
+            const widthPct = Math.max(4, ((step.duration_ms || 1) / safeTotal) * 100);
+            return (
+              <div
+                key={`bar-${step.step_number}-${step.stage}`}
+                title={`${step.title}: ${step.duration_ms.toFixed(1)} ms`}
+                style={{
+                  width: `${widthPct}%`,
+                  backgroundColor: tone.accent,
+                  opacity: 0.85,
+                }}
+              />
+            );
+          })}
+        </div>
       </button>
 
       {expanded && (
-        <div className="px-3.5 pb-3 pt-1 space-y-2 border-t border-slate-800/80">
-          {steps.map((step) => {
-            const { icon: Icon, color } = stageMeta(step.stage);
+        <div
+          className="px-4 py-3.5 space-y-3"
+          style={{ borderTop: '1px solid var(--border-subtle)' }}
+        >
+          {steps.map((step, idx) => {
+            const tone = stageTone(step.stage);
+            const Icon = tone.icon;
+            const isLast = idx === steps.length - 1;
             return (
               <div
                 key={`${step.step_number}-${step.stage}`}
-                className="flex items-start gap-2.5 text-xs"
+                className="relative flex items-start gap-3 text-xs"
               >
-                <div className={`mt-0.5 p-1 rounded-md border shrink-0 ${color}`}>
+                {/* Vertical connector rail */}
+                {!isLast && (
+                  <div
+                    className="absolute left-[13px] top-7 bottom-[-14px] w-px"
+                    style={{ backgroundColor: 'var(--border-subtle)' }}
+                  />
+                )}
+
+                <div
+                  className="mt-0.5 w-7 h-7 rounded-lg flex items-center justify-center shrink-0 z-10"
+                  style={{
+                    backgroundColor: tone.soft,
+                    border: `1px solid ${tone.border}`,
+                    color: tone.accent,
+                  }}
+                >
                   <Icon className="w-3.5 h-3.5" />
                 </div>
-                <div className="flex-1 min-w-0">
+
+                <div className="flex-1 min-w-0 pt-0.5">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="font-semibold text-slate-200">
-                      {step.step_number}. {step.title}
+                    <span className="font-semibold" style={{ color: 'var(--ink-primary)' }}>
+                      <span
+                        className="font-mono-tech text-[10.5px] mr-1.5"
+                        style={{ color: 'var(--ink-muted)' }}
+                      >
+                        {String(step.step_number).padStart(2, '0')}
+                      </span>
+                      {step.title}
                     </span>
-                    <span className="text-[11px] font-mono text-slate-500 shrink-0">
+                    <span
+                      className="font-mono-tech text-[10.5px] shrink-0"
+                      style={{ color: 'var(--ink-muted)' }}
+                    >
                       {step.duration_ms.toFixed(1)} ms
                     </span>
                   </div>
-                  <p className="text-slate-400 leading-relaxed mt-0.5 break-words">{step.detail}</p>
+                  <p
+                    className="text-[11.5px] leading-relaxed mt-0.5 break-words"
+                    style={{ color: 'var(--ink-secondary)' }}
+                  >
+                    {step.detail}
+                  </p>
                 </div>
               </div>
             );

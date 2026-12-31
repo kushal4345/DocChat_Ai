@@ -1,26 +1,25 @@
 /**
  * ============================================================================
- * DOCUMENT LIBRARY SIDEBAR (Upload, Chunking Selector, Chunk Inspector)
+ * ARCHIVAL FOLIO SIDEBAR (Drag-and-Drop Ingestion + Index Cards + Live Infra)
  * ============================================================================
- * Lets users:
- * - Upload PDF / DOCX / Markdown / HTML / TXT with selectable Chunking Strategy
- *   (`parent_child`, `recursive`, `semantic`, `fixed`) & Contextual Enrichment
- * - Load the built-in sample handbooks in one click
- * - Filter RAG search scope to specific checked documents
- * - Inspect real Parent & Child chunks (seeing Contextual Enrichment live!)
+ * Styled like a curated editorial archive drawer:
+ * - True Drag & Drop document ingestion pad with visual drop states
+ * - File-type color spines (PDF Vermilion, MD Pine, DOCX Marine, TXT Ochre)
+ * - Side-by-side Chunk Specimen Inspector modal (raw vs Contextual Retrieval)
+ * - Live Neon PostgreSQL, Upstash Redis, KV Prompt Cache, Qdrant & BM25 dock
  */
 
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
-  CheckSquare,
+  BookMarked,
+  Check,
   Database,
   Eye,
-  FileText,
+  FileUp,
+  FolderOpen,
+  Layers,
   Loader2,
-  Sparkles,
-  Square,
   Trash2,
-  Upload,
   X,
 } from 'lucide-react';
 import { api } from '../api/client';
@@ -36,7 +35,17 @@ interface SidebarProps {
   selectedDocIds: string[];
   systemInfo: SystemInfo | null;
   onToggleDocScope: (docId: string) => void;
+  onClearDocScope: () => void;
   onRefresh: () => Promise<void>;
+}
+
+function fileSpineColor(fileType: string): { bar: string; label: string } {
+  const ft = fileType.toLowerCase();
+  if (ft.includes('pdf')) return { bar: 'var(--accent)', label: 'PDF' };
+  if (ft.includes('md') || ft.includes('markdown')) return { bar: 'var(--pine)', label: 'MD' };
+  if (ft.includes('doc')) return { bar: 'var(--marine)', label: 'DOCX' };
+  if (ft.includes('htm')) return { bar: 'var(--ochre)', label: 'HTML' };
+  return { bar: 'var(--ochre)', label: 'TXT' };
 }
 
 export function Sidebar({
@@ -44,15 +53,26 @@ export function Sidebar({
   selectedDocIds,
   systemInfo,
   onToggleDocScope,
+  onClearDocScope,
   onRefresh,
 }: SidebarProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [strategy, setStrategy] = useState<ChunkingStrategy>('parent_child');
   const [contextual, setContextual] = useState(true);
   const [busy, setBusy] = useState(false);
+  const [dragging, setDragging] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [inspected, setInspected] = useState<DocumentChunksResponse | null>(null);
+
+  useEffect(() => {
+    if (!inspected) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setInspected(null);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [inspected]);
 
   const handleFileUpload = async (files: FileList | null) => {
     if (!files || files.length === 0) return;
@@ -63,9 +83,9 @@ export function Sidebar({
       for (const file of Array.from(files)) {
         const res = await api.uploadDocument(file, strategy, contextual);
         const msg = res.deduplicated
-          ? `${res.document.filename}: already indexed (deduplicated).`
-          : `Indexed ${res.document.filename} (${res.document.child_chunk_count} child chunks in ${res.duration_ms.toFixed(0)}ms).`;
-        setNotice(res.warnings.length ? `${msg} Warning: ${res.warnings[0]}` : msg);
+          ? `${res.document.filename}: already archived (SHA-256 deduplicated).`
+          : `Archived ${res.document.filename} — ${res.document.child_chunk_count} child chunks in ${res.duration_ms.toFixed(0)}ms.`;
+        setNotice(res.warnings.length ? `${msg} Guardrail: ${res.warnings[0]}` : msg);
       }
       await onRefresh();
     } catch (err) {
@@ -82,7 +102,7 @@ export function Sidebar({
     setNotice(null);
     try {
       const res = await api.loadSampleDocuments(strategy);
-      setNotice(`Loaded ${res.length} sample handbook(s) using '${strategy}' chunking!`);
+      setNotice(`Archived ${res.length} reference monograph(s) (${strategy}).`);
       await onRefresh();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load samples');
@@ -96,7 +116,7 @@ export function Sidebar({
     setError(null);
     try {
       await api.deleteDocument(docId);
-      setNotice(`Deleted ${filename} from Qdrant, BM25, and Neon PostgreSQL.`);
+      setNotice(`Purged ${filename} from Neon Postgres, Qdrant & BM25.`);
       await onRefresh();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Delete failed');
@@ -116,42 +136,67 @@ export function Sidebar({
 
   return (
     <>
-      <aside className="w-80 border-r border-slate-800 bg-slate-900/70 flex flex-col h-full shrink-0">
-        {/* Upload & Ingestion Controls */}
-        <div className="p-4 border-b border-slate-800 space-y-3">
+      <aside
+        className="w-[316px] flex flex-col h-full shrink-0"
+        style={{
+          backgroundColor: 'var(--bg-tray)',
+          borderRight: '1px solid var(--border-subtle)',
+        }}
+      >
+        {/* Ingestion Atelier Pad */}
+        <div
+          className="p-4 space-y-3"
+          style={{ borderBottom: '1px solid var(--border-subtle)' }}
+        >
           <div className="flex items-center justify-between">
-            <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
-              Document Ingestion
-            </h2>
-            <span className="text-[10px] font-mono text-slate-500">
-              PDF · DOCX · MD · HTML · TXT
+            <span
+              className="font-mono-tech text-[10px] font-semibold uppercase tracking-[0.16em]"
+              style={{ color: 'var(--ink-muted)' }}
+            >
+              Archive Intake
+            </span>
+            <span
+              className="font-mono-tech text-[9.5px] uppercase"
+              style={{ color: 'var(--ink-faint)' }}
+            >
+              PDF · DOCX · MD · TXT
             </span>
           </div>
 
-          <div className="space-y-2">
-            <label className="block text-[11px] text-slate-400">
-              Chunking Strategy
-              <select
-                value={strategy}
-                onChange={(e) => setStrategy(e.target.value as ChunkingStrategy)}
-                className="mt-1 w-full rounded-lg bg-slate-950 border border-slate-800 px-2.5 py-1.5 text-xs text-slate-100 focus:outline-none focus:border-indigo-500"
-              >
-                <option value="parent_child">Parent-Child (Small-to-Big)</option>
-                <option value="recursive">Recursive Structure-Aware</option>
-                <option value="semantic">Semantic Breakpoint Splitting</option>
-                <option value="fixed">Fixed Token Windows</option>
-              </select>
-            </label>
-
-            <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={contextual}
-                onChange={(e) => setContextual(e.target.checked)}
-                className="accent-indigo-500 rounded"
-              />
-              <span>Contextual Retrieval Enrichment</span>
-            </label>
+          {/* Drag-and-Drop Intake Dropzone */}
+          <div
+            onDragOver={(e) => {
+              e.preventDefault();
+              setDragging(true);
+            }}
+            onDragLeave={() => setDragging(false)}
+            onDrop={(e) => {
+              e.preventDefault();
+              setDragging(false);
+              handleFileUpload(e.dataTransfer.files);
+            }}
+            onClick={() => !busy && fileInputRef.current?.click()}
+            className="rounded-xl p-3.5 text-center transition-all cursor-pointer"
+            style={{
+              backgroundColor: dragging ? 'var(--accent-soft)' : 'var(--bg-surface)',
+              border: dragging
+                ? '1.5px dashed var(--accent)'
+                : '1.5px dashed var(--border-strong)',
+            }}
+          >
+            <div className="flex items-center justify-center gap-2">
+              {busy ? (
+                <Loader2 className="w-4 h-4 animate-spin" style={{ color: 'var(--accent)' }} />
+              ) : (
+                <FileUp className="w-4 h-4" style={{ color: 'var(--accent)' }} />
+              )}
+              <span className="text-xs font-semibold" style={{ color: 'var(--ink-primary)' }}>
+                {dragging ? 'Release to index document' : 'Drop files or click to upload'}
+              </span>
+            </div>
+            <p className="text-[10.5px] mt-1" style={{ color: 'var(--ink-muted)' }}>
+              Auto-parsed, sanitized &amp; tri-indexed
+            </p>
           </div>
 
           <input
@@ -163,117 +208,245 @@ export function Sidebar({
             onChange={(e) => handleFileUpload(e.target.files)}
           />
 
-          <div className="flex gap-2">
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => fileInputRef.current?.click()}
-              className="flex-1 flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-xs font-semibold text-white transition-colors cursor-pointer"
+          {/* Compact Strategy & Contextual Controls */}
+          <div className="space-y-2">
+            <select
+              aria-label="Chunking Strategy"
+              value={strategy}
+              onChange={(e) => setStrategy(e.target.value as ChunkingStrategy)}
+              className="w-full rounded-lg px-2.5 py-1.5 text-xs font-medium focus:outline-none cursor-pointer"
+              style={{
+                backgroundColor: 'var(--bg-surface)',
+                border: '1px solid var(--border-subtle)',
+                color: 'var(--ink-primary)',
+              }}
             >
-              {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Upload className="w-3.5 h-3.5" />}
-              Upload File
-            </button>
-            <button
-              type="button"
-              disabled={busy}
-              onClick={handleLoadSamples}
-              className="px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-xs font-medium text-slate-200 border border-slate-700 flex items-center gap-1.5 transition-colors cursor-pointer"
-              title="Load built-in RAG & Summarization sample guides"
-            >
-              <Sparkles className="w-3.5 h-3.5 text-amber-400" />
-              Samples
-            </button>
+              <option value="parent_child">Chunking: Parent-Child (Small-to-Big)</option>
+              <option value="recursive">Chunking: Recursive Structure-Aware</option>
+              <option value="semantic">Chunking: Semantic Breakpoint</option>
+              <option value="fixed">Chunking: Fixed Token Windows</option>
+            </select>
+
+            <div className="flex items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => setContextual((v) => !v)}
+                className="flex-1 flex items-center justify-between px-2.5 py-1.5 rounded-lg text-[11px] font-medium transition-colors cursor-pointer"
+                style={{
+                  backgroundColor: contextual ? 'var(--pine-soft)' : 'var(--bg-surface)',
+                  border: `1px solid ${contextual ? 'var(--pine-border)' : 'var(--border-subtle)'}`,
+                  color: contextual ? 'var(--pine)' : 'var(--ink-secondary)',
+                }}
+                title="Anthropic Contextual Retrieval: prepend document & section headers to every chunk before embedding"
+              >
+                <span>Contextual Enrichment</span>
+                <span className="font-mono-tech text-[9.5px] font-bold">
+                  {contextual ? 'ON' : 'OFF'}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                disabled={busy}
+                onClick={handleLoadSamples}
+                className="px-2.5 py-1.5 rounded-lg text-[11px] font-semibold inline-flex items-center gap-1 transition-all disabled:opacity-40 cursor-pointer shrink-0"
+                style={{
+                  backgroundColor: 'var(--bg-surface)',
+                  border: '1px solid var(--border-strong)',
+                  color: 'var(--ink-primary)',
+                }}
+                title="Load built-in RAG & Long-Doc Summarization reference guides"
+              >
+                <BookMarked className="w-3.5 h-3.5" style={{ color: 'var(--ochre)' }} />
+                Samples
+              </button>
+            </div>
           </div>
 
           {notice && (
-            <p className="text-[11px] text-emerald-300 bg-emerald-500/10 border border-emerald-500/25 rounded-lg p-2">
+            <div
+              className="text-[11px] rounded-lg px-2.5 py-2 leading-snug animate-rise"
+              style={{
+                backgroundColor: 'var(--pine-soft)',
+                color: 'var(--pine)',
+                border: '1px solid var(--pine-border)',
+              }}
+            >
               {notice}
-            </p>
+            </div>
           )}
           {error && (
-            <p className="text-[11px] text-rose-300 bg-rose-500/10 border border-rose-500/25 rounded-lg p-2">
+            <div
+              className="text-[11px] rounded-lg px-2.5 py-2 leading-snug animate-rise"
+              style={{
+                backgroundColor: 'var(--crimson-soft)',
+                color: 'var(--crimson)',
+                border: '1px solid rgba(180, 35, 44, 0.30)',
+              }}
+            >
               {error}
-            </p>
+            </div>
           )}
         </div>
 
-        {/* Indexed Documents List */}
-        <div className="flex-1 overflow-y-auto p-3 space-y-2">
-          <div className="flex items-center justify-between px-1">
-            <span className="text-xs font-semibold text-slate-300">
-              Knowledge Base ({documents.length})
+        {/* Indexed Library Cards */}
+        <div className="flex-1 overflow-y-auto p-3.5 space-y-2.5">
+          <div className="flex items-center justify-between px-0.5">
+            <span
+              className="font-mono-tech text-[10px] font-semibold uppercase tracking-[0.16em]"
+              style={{ color: 'var(--ink-muted)' }}
+            >
+              Folio Library ({documents.length})
             </span>
-            <span className="text-[10px] text-slate-500">
-              {selectedDocIds.length === 0 ? 'Searching all' : `Scoped to ${selectedDocIds.length}`}
-            </span>
+            {selectedDocIds.length > 0 ? (
+              <button
+                type="button"
+                onClick={onClearDocScope}
+                className="font-mono-tech text-[10px] font-semibold underline cursor-pointer"
+                style={{ color: 'var(--accent)' }}
+              >
+                Scope: {selectedDocIds.length} (Reset)
+              </button>
+            ) : (
+              <span className="font-mono-tech text-[10px]" style={{ color: 'var(--ink-faint)' }}>
+                All Active
+              </span>
+            )}
           </div>
 
           {documents.length === 0 ? (
-            <div className="rounded-xl border border-dashed border-slate-800 p-5 text-center space-y-2">
-              <FileText className="w-7 h-7 text-slate-600 mx-auto" />
-              <p className="text-xs text-slate-400">
-                No documents indexed yet. Upload a PDF/DOCX/MD file or click{' '}
-                <strong className="text-slate-200">Samples</strong> to load the built-in RAG guides.
+            <div
+              className="rounded-xl p-5 text-center space-y-2.5"
+              style={{
+                backgroundColor: 'var(--bg-surface-2)',
+                border: '1px dashed var(--border-strong)',
+              }}
+            >
+              <FolderOpen className="w-6 h-6 mx-auto" style={{ color: 'var(--ink-faint)' }} />
+              <p className="text-xs leading-relaxed" style={{ color: 'var(--ink-secondary)' }}>
+                Your archive is empty. Drop a PDF or Markdown file above, or click{' '}
+                <strong style={{ color: 'var(--ink-primary)' }}>Samples</strong> to load the
+                built-in RAG monographs.
               </p>
             </div>
           ) : (
             documents.map((doc) => {
               const checked = selectedDocIds.includes(doc.doc_id);
+              const spine = fileSpineColor(doc.file_type);
               return (
                 <div
                   key={doc.doc_id}
-                  className={`rounded-xl border p-3 transition-colors ${
-                    checked
-                      ? 'border-indigo-500/50 bg-indigo-500/10'
-                      : 'border-slate-800 bg-slate-950/60 hover:border-slate-700'
-                  }`}
+                  className="paper-card rounded-xl overflow-hidden transition-all animate-rise"
+                  style={{
+                    borderColor: checked ? 'var(--accent)' : 'var(--border-subtle)',
+                  }}
                 >
-                  <div className="flex items-start gap-2">
-                    <button
-                      type="button"
-                      onClick={() => onToggleDocScope(doc.doc_id)}
-                      className="mt-0.5 text-slate-400 hover:text-indigo-400 cursor-pointer"
-                      title="Filter search scope to this document"
-                    >
-                      {checked ? (
-                        <CheckSquare className="w-4 h-4 text-indigo-400" />
-                      ) : (
-                        <Square className="w-4 h-4" />
-                      )}
-                    </button>
-                    <div className="flex-1 min-w-0">
-                      <p className="text-xs font-semibold text-slate-100 truncate" title={doc.filename}>
-                        {doc.filename}
-                      </p>
-                      <div className="flex flex-wrap gap-1.5 mt-1.5 text-[10px] font-mono text-slate-400">
-                        <span className="px-1.5 py-0.5 rounded bg-slate-800">{doc.chunking_strategy}</span>
-                        <span className="px-1.5 py-0.5 rounded bg-slate-800">{doc.page_count}p</span>
-                        <span className="px-1.5 py-0.5 rounded bg-slate-800">
-                          {doc.parent_chunk_count}P / {doc.child_chunk_count}C
+                  <div className="flex">
+                    {/* Colored Archival Spine Strip */}
+                    <div className="w-1 shrink-0" style={{ backgroundColor: spine.bar }} />
+
+                    <div className="flex-1 p-3 min-w-0">
+                      <div className="flex items-start gap-2.5">
+                        <button
+                          type="button"
+                          onClick={() => onToggleDocScope(doc.doc_id)}
+                          aria-label={`Scope search to ${doc.filename}`}
+                          className="mt-0.5 w-4 h-4 rounded flex items-center justify-center shrink-0 transition-colors cursor-pointer"
+                          style={
+                            checked
+                              ? {
+                                  backgroundColor: 'var(--accent)',
+                                  border: '1px solid var(--accent)',
+                                  color: 'var(--accent-ink)',
+                                }
+                              : {
+                                  backgroundColor: 'var(--bg-surface-2)',
+                                  border: '1px solid var(--border-strong)',
+                                }
+                          }
+                        >
+                          {checked && <Check className="w-3 h-3 stroke-[3]" />}
+                        </button>
+
+                        <div className="flex-1 min-w-0">
+                          <div className="flex items-center gap-1.5">
+                            <span
+                              className="font-mono-tech text-[9px] font-bold px-1 py-0.5 rounded shrink-0"
+                              style={{
+                                backgroundColor: 'var(--bg-tray)',
+                                color: 'var(--ink-secondary)',
+                              }}
+                            >
+                              {spine.label}
+                            </span>
+                            <p
+                              className="text-xs font-semibold truncate"
+                              style={{ color: 'var(--ink-primary)' }}
+                              title={doc.filename}
+                            >
+                              {doc.filename}
+                            </p>
+                          </div>
+
+                          <div
+                            className="flex flex-wrap gap-x-2 gap-y-1 mt-1.5 font-mono-tech text-[10px]"
+                            style={{ color: 'var(--ink-muted)' }}
+                          >
+                            <span>{doc.chunking_strategy}</span>
+                            <span>·</span>
+                            <span>
+                              {doc.parent_chunk_count}P/{doc.child_chunk_count}C
+                            </span>
+                            <span>·</span>
+                            <span>{doc.total_tokens.toLocaleString()} tok</span>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div
+                        className="flex items-center justify-between mt-2.5 pt-2"
+                        style={{ borderTop: '1px solid var(--border-subtle)' }}
+                      >
+                        <span
+                          className="font-mono-tech text-[9.5px]"
+                          style={{ color: 'var(--ink-faint)' }}
+                        >
+                          {doc.page_count} {doc.page_count === 1 ? 'section' : 'sections'}
                         </span>
-                        <span className="px-1.5 py-0.5 rounded bg-slate-800">
-                          {doc.total_tokens.toLocaleString()} tok
-                        </span>
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => handleInspect(doc.doc_id)}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-medium transition-colors cursor-pointer"
+                            style={{ color: 'var(--ink-secondary)' }}
+                            onMouseEnter={(e) => {
+                              e.currentTarget.style.backgroundColor = 'var(--bg-surface-hover)';
+                            }}
+                            onMouseLeave={(e) => {
+                              e.currentTarget.style.backgroundColor = 'transparent';
+                            }}
+                          >
+                            <Eye className="w-3 h-3" />
+                            Chunks
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDelete(doc.doc_id, doc.filename)}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-medium transition-colors cursor-pointer"
+                            style={{ color: 'var(--crimson)' }}
+                            onMouseEnter={(e) => {
+                              e.currentTarget.style.backgroundColor = 'var(--crimson-soft)';
+                            }}
+                            onMouseLeave={(e) => {
+                              e.currentTarget.style.backgroundColor = 'transparent';
+                            }}
+                          >
+                            <Trash2 className="w-3 h-3" />
+                            Purge
+                          </button>
+                        </div>
                       </div>
                     </div>
-                  </div>
-                  <div className="flex items-center justify-end gap-1.5 mt-2 pt-2 border-t border-slate-800/70">
-                    <button
-                      type="button"
-                      onClick={() => handleInspect(doc.doc_id)}
-                      className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] text-slate-300 hover:bg-slate-800 cursor-pointer"
-                    >
-                      <Eye className="w-3 h-3" />
-                      Chunks
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleDelete(doc.doc_id, doc.filename)}
-                      className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] text-rose-400 hover:bg-rose-500/10 cursor-pointer"
-                    >
-                      <Trash2 className="w-3 h-3" />
-                      Delete
-                    </button>
                   </div>
                 </div>
               );
@@ -281,71 +454,146 @@ export function Sidebar({
           )}
         </div>
 
-        {/* Footer Live Index Status */}
+        {/* Live Cloud Infrastructure Dock */}
         {systemInfo && (
-          <div className="p-3 border-t border-slate-800 bg-slate-950/70 text-[11px] text-slate-400 space-y-1.5">
-            <div className="flex items-center justify-between">
-              <span className="inline-flex items-center gap-1.5 text-slate-300 font-medium truncate">
-                <Database className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                {systemInfo.llm_provider} · {systemInfo.llm_model}
+          <div
+            className="p-3.5 space-y-2"
+            style={{
+              backgroundColor: 'var(--bg-surface)',
+              borderTop: '1px solid var(--border-subtle)',
+            }}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span
+                className="inline-flex items-center gap-1.5 text-[11px] font-semibold truncate"
+                style={{ color: 'var(--ink-primary)' }}
+              >
+                <span
+                  className="w-2 h-2 rounded-full live-dot shrink-0"
+                  style={{ backgroundColor: 'var(--pine)' }}
+                />
+                <span className="truncate">
+                  {systemInfo.llm_provider} · {systemInfo.llm_model}
+                </span>
               </span>
+              <Database className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--ink-faint)' }} />
             </div>
-            <div className="flex flex-wrap gap-1 font-mono text-[10px]">
-              <span className="px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-300 border border-emerald-500/20">
-                DB: {systemInfo.database_backend ?? 'postgres'}
+
+            <div className="flex flex-wrap gap-1 font-mono-tech text-[9.5px]">
+              <span
+                className="px-1.5 py-0.5 rounded font-medium"
+                style={{
+                  backgroundColor: 'var(--pine-soft)',
+                  color: 'var(--pine)',
+                  border: '1px solid var(--pine-border)',
+                }}
+              >
+                {systemInfo.database_backend ?? 'neon_postgres'}
               </span>
-              <span className="px-1.5 py-0.5 rounded bg-rose-500/10 text-rose-300 border border-rose-500/20">
-                Cache: {systemInfo.cache_backend ?? 'redis'}
+              <span
+                className="px-1.5 py-0.5 rounded font-medium"
+                style={{
+                  backgroundColor: 'var(--ochre-soft)',
+                  color: 'var(--ochre)',
+                  border: '1px solid var(--ochre-border)',
+                }}
+              >
+                {systemInfo.cache_backend ?? 'upstash_redis'}
               </span>
               {systemInfo.prompt_caching_enabled && (
-                <span className="px-1.5 py-0.5 rounded bg-indigo-500/10 text-indigo-300 border border-indigo-500/20">
-                  KV Cache ON
+                <span
+                  className="px-1.5 py-0.5 rounded font-medium"
+                  style={{
+                    backgroundColor: 'var(--marine-soft)',
+                    color: 'var(--marine)',
+                    border: '1px solid var(--marine-border)',
+                  }}
+                >
+                  KV Cache
                 </span>
               )}
             </div>
-            <div className="flex justify-between font-mono text-[10px] text-slate-500">
-              <span>Qdrant: {systemInfo.vector_points_count} vecs</span>
+
+            <div
+              className="flex justify-between font-mono-tech text-[10px] pt-0.5"
+              style={{ color: 'var(--ink-muted)' }}
+            >
+              <span>Qdrant: {systemInfo.vector_points_count}</span>
               <span>BM25: {systemInfo.bm25_chunks_count}</span>
-              <span>Emb: {systemInfo.embedding_dim}d</span>
+              <span>{systemInfo.embedding_dim}d</span>
             </div>
           </div>
         )}
       </aside>
 
-      {/* Chunk Inspector Modal (See Contextual Enrichment & Parent/Child chunks!) */}
+      {/* Archival Chunk Specimen Modal */}
       {inspected && (
-        <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-6">
-          <div className="bg-slate-900 border border-slate-700 rounded-2xl max-w-4xl w-full max-h-[85vh] flex flex-col overflow-hidden shadow-2xl">
-            <div className="px-5 py-4 border-b border-slate-800 flex items-center justify-between">
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-6 backdrop-blur-sm"
+          style={{ backgroundColor: 'rgba(24, 20, 16, 0.58)' }}
+          onClick={() => setInspected(null)}
+        >
+          <div
+            className="paper-elevated rounded-2xl max-w-4xl w-full max-h-[85vh] flex flex-col overflow-hidden animate-rise"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div
+              className="px-6 py-4 flex items-center justify-between"
+              style={{ borderBottom: '1px solid var(--border-subtle)' }}
+            >
               <div>
-                <h3 className="text-sm font-semibold text-slate-100">
-                  Chunk Inspector — {inspected.document.filename}
+                <div
+                  className="font-mono-tech text-[10px] uppercase tracking-[0.16em]"
+                  style={{ color: 'var(--accent)' }}
+                >
+                  Archival Specimen · Contextual Retrieval Inspector
+                </div>
+                <h3 className="font-serif-display text-2xl mt-0.5">
+                  {inspected.document.filename}
                 </h3>
-                <p className="text-xs text-slate-400 mt-0.5">
-                  Strategy: <span className="font-mono text-indigo-300">{inspected.document.chunking_strategy}</span> ·{' '}
-                  {inspected.parent_chunks.length} Parent Chunks · {inspected.child_chunks.length} Child Chunks
+                <p className="font-mono-tech text-[11px] mt-1" style={{ color: 'var(--ink-muted)' }}>
+                  Strategy: {inspected.document.chunking_strategy} · {inspected.parent_chunks.length}{' '}
+                  Parents · {inspected.child_chunks.length} Children
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => setInspected(null)}
-                className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-800 hover:text-white"
+                className="p-2 rounded-xl transition-colors cursor-pointer"
+                style={{
+                  backgroundColor: 'var(--bg-tray)',
+                  color: 'var(--ink-secondary)',
+                }}
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <div className="flex-1 overflow-y-auto p-5 space-y-3">
+
+            <div className="flex-1 overflow-y-auto p-6 space-y-3" style={{ backgroundColor: 'var(--bg-canvas)' }}>
               {inspected.child_chunks.map((c) => (
-                <div key={c.chunk_id} className="rounded-xl border border-slate-800 bg-slate-950 p-3.5 space-y-2">
-                  <div className="flex items-center justify-between text-[11px] font-mono text-slate-400">
-                    <span>
-                      Child #{c.chunk_index + 1} · {c.section_title} · p.{c.page_number}
+                <div key={c.chunk_id} className="paper-card rounded-xl p-4 space-y-2.5">
+                  <div className="flex items-center justify-between font-mono-tech text-[11px]">
+                    <span className="inline-flex items-center gap-1.5 font-semibold" style={{ color: 'var(--ink-primary)' }}>
+                      <Layers className="w-3.5 h-3.5" style={{ color: 'var(--accent)' }} />
+                      Child #{String(c.chunk_index + 1).padStart(2, '0')} · {c.section_title} · p.{c.page_number}
                     </span>
-                    <span>{c.token_count} tokens</span>
+                    <span
+                      className="px-2 py-0.5 rounded"
+                      style={{ backgroundColor: 'var(--bg-tray)', color: 'var(--ink-secondary)' }}
+                    >
+                      {c.token_count} tokens
+                    </span>
                   </div>
-                  <div className="text-[11px] font-mono text-indigo-300 bg-indigo-500/10 border border-indigo-500/20 rounded p-2 whitespace-pre-wrap">
+                  <pre
+                    className="font-mono-tech text-[11.5px] leading-relaxed rounded-lg p-3 whitespace-pre-wrap overflow-x-auto"
+                    style={{
+                      backgroundColor: 'var(--bg-code)',
+                      border: '1px solid var(--border-subtle)',
+                      color: 'var(--ink-primary)',
+                    }}
+                  >
                     {c.enriched_text}
-                  </div>
+                  </pre>
                 </div>
               ))}
             </div>

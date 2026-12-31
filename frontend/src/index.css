@@ -1,11 +1,126 @@
 @import "tailwindcss";
 
+/* ============================================================================
+   DOCCHAT AI — "ARCHIVAL ATELIER" DESIGN SYSTEM
+   Zero generic purple/neon AI gradients.
+   Signature Palette: Warm Alabaster Paper, Carbon Ink, Architectural Vermilion,
+   Botanical Pine, Burnished Ochre, and Deep Ultramarine — plus an alternate
+   warm "Obsidian Press" dark edition toggleable in one click!
+   ============================================================================ */
+
+:root,
+[data-theme="paper"] {
+  --bg-canvas: #F5F0E6;
+  --bg-tray: #ECE5D7;
+  --bg-surface: #FFFDF9;
+  --bg-surface-2: #F9F5EC;
+  --bg-surface-hover: #F2EBDD;
+  --bg-code: #EFE8D9;
+
+  --border-subtle: #E2D9C7;
+  --border-strong: #CBBFA9;
+  --border-accent: rgba(196, 73, 45, 0.42);
+
+  --ink-primary: #181410;
+  --ink-secondary: #534A40;
+  --ink-muted: #847A6C;
+  --ink-faint: #ACA293;
+
+  /* Signature Architectural Accents (Zero Purple!) */
+  --accent: #C4492D;          /* Terracotta Vermilion */
+  --accent-hover: #A63920;
+  --accent-soft: rgba(196, 73, 45, 0.11);
+  --accent-ink: #FFFDF9;
+
+  --pine: #1B5E4A;            /* Botanical Pine — Verification / Neon Postgres */
+  --pine-soft: rgba(27, 94, 74, 0.11);
+  --pine-border: rgba(27, 94, 74, 0.30);
+
+  --ochre: #A96B14;           /* Burnished Brass — Redis Cache / BM25 */
+  --ochre-soft: rgba(169, 107, 20, 0.12);
+  --ochre-border: rgba(169, 107, 20, 0.32);
+
+  --marine: #214F73;          /* Deep Ultramarine — Dense Vectors / RRF */
+  --marine-soft: rgba(33, 79, 115, 0.11);
+  --marine-border: rgba(33, 79, 115, 0.30);
+
+  --crimson: #B4232C;
+  --crimson-soft: rgba(180, 35, 44, 0.10);
+
+  --shadow-card: 0 1px 2px rgba(24, 20, 16, 0.05), 0 8px 24px -12px rgba(24, 20, 16, 0.10);
+  --shadow-elevated: 0 2px 6px rgba(24, 20, 16, 0.06), 0 20px 44px -18px rgba(24, 20, 16, 0.18);
+  --grain-opacity: 0.032;
+}
+
+[data-theme="obsidian"] {
+  --bg-canvas: #12100E;
+  --bg-tray: #171411;
+  --bg-surface: #1D1916;
+  --bg-surface-2: #24201B;
+  --bg-surface-hover: #2A251F;
+  --bg-code: #15120F;
+
+  --border-subtle: #2E2822;
+  --border-strong: #443B32;
+  --border-accent: rgba(231, 109, 77, 0.48);
+
+  --ink-primary: #F3ECE0;
+  --ink-secondary: #BFB5A6;
+  --ink-muted: #8B8071;
+  --ink-faint: #5E564B;
+
+  /* Warm Burnished Accents on Volcanic Obsidian */
+  --accent: #E76D4D;          /* Warm Terracotta Ember */
+  --accent-hover: #F27F60;
+  --accent-soft: rgba(231, 109, 77, 0.15);
+  --accent-ink: #16110E;
+
+  --pine: #4BB58A;            /* Sage Emerald */
+  --pine-soft: rgba(75, 181, 138, 0.14);
+  --pine-border: rgba(75, 181, 138, 0.32);
+
+  --ochre: #E2A84B;           /* Burnished Gold */
+  --ochre-soft: rgba(226, 168, 75, 0.14);
+  --ochre-border: rgba(226, 168, 75, 0.32);
+
+  --marine: #6FA6CF;          /* Steel Cerulean */
+  --marine-soft: rgba(111, 166, 207, 0.14);
+  --marine-border: rgba(111, 166, 207, 0.32);
+
+  --crimson: #E6646D;
+  --crimson-soft: rgba(230, 100, 109, 0.14);
+
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.35), 0 10px 26px -12px rgba(0, 0, 0, 0.55);
+  --shadow-elevated: 0 4px 12px rgba(0, 0, 0, 0.45), 0 24px 52px -16px rgba(0, 0, 0, 0.72);
+  --grain-opacity: 0.04;
+}
+
 @layer base {
+  html,
   body {
-    font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    background-color: var(--bg-canvas);
+    color: var(--ink-primary);
+    font-family: "Plus Jakarta Sans", ui-sans-serif, system-ui, -apple-system, sans-serif;
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+    transition: background-color 220ms ease, color 220ms ease;
   }
 
-  /* Clean subtle scrollbars for panels and drawers */
+  ::selection {
+    background: var(--accent-soft);
+    color: var(--ink-primary);
+  }
+
+  input::placeholder,
+  textarea::placeholder {
+    color: var(--ink-muted);
+    opacity: 0.85;
+  }
+
+  select option {
+    background-color: var(--bg-surface);
+    color: var(--ink-primary);
+  }
+
   ::-webkit-scrollbar {
     width: 6px;
     height: 6px;
@@ -14,10 +129,109 @@
     background: transparent;
   }
   ::-webkit-scrollbar-thumb {
-    background: rgba(148, 163, 184, 0.25);
+    background: var(--border-strong);
     border-radius: 9999px;
   }
   ::-webkit-scrollbar-thumb:hover {
-    background: rgba(148, 163, 184, 0.45);
+    background: var(--ink-muted);
   }
+}
+
+/* Editorial Typography Utilities */
+.font-serif-display {
+  font-family: "Instrument Serif", Georgia, Cambria, "Times New Roman", serif;
+  letter-spacing: -0.015em;
+}
+
+.font-mono-tech {
+  font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Subtle Architectural Paper Grid + Organic Fine Grain */
+.atelier-canvas {
+  background-color: var(--bg-canvas);
+  background-image:
+    radial-gradient(circle at 12% 0%, var(--accent-soft) 0%, transparent 42%),
+    radial-gradient(circle at 92% 96%, var(--pine-soft) 0%, transparent 38%),
+    linear-gradient(to right, rgba(132, 122, 108, 0.055) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(132, 122, 108, 0.055) 1px, transparent 1px);
+  background-size: 100% 100%, 100% 100%, 36px 36px, 36px 36px;
+}
+
+/* Tactile Paper Sheet Elevation */
+.paper-card {
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  box-shadow: var(--shadow-card);
+}
+
+.paper-elevated {
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  box-shadow: var(--shadow-elevated);
+}
+
+/* Precision Range Sliders (Braun / Studio Console Style) */
+input[type="range"].studio-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 4px;
+  border-radius: 9999px;
+  background: var(--border-strong);
+  outline: none;
+  cursor: pointer;
+}
+input[type="range"].studio-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 15px;
+  height: 15px;
+  border-radius: 9999px;
+  background: var(--accent);
+  border: 2px solid var(--bg-surface);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.3);
+  transition: transform 120ms ease;
+}
+input[type="range"].studio-slider::-webkit-slider-thumb:hover {
+  transform: scale(1.15);
+}
+input[type="range"].studio-slider::-moz-range-thumb {
+  width: 15px;
+  height: 15px;
+  border-radius: 9999px;
+  background: var(--accent);
+  border: 2px solid var(--bg-surface);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.3);
+}
+
+/* Subtle Entrance & Pulse Animations */
+@keyframes riseIn {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-rise {
+  animation: riseIn 260ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes pulseRing {
+  0%, 100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.45;
+    transform: scale(1.25);
+  }
+}
+
+.live-dot {
+  animation: pulseRing 2.2s ease-in-out infinite;
 }
