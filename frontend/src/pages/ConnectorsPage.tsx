@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import {
   AlertCircle,
   BookOpen,
+  Bug,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -30,6 +31,7 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '../api/client';
+import { SendIssueModal, type IssueFileContext } from '../components/SendIssueModal';
 import { useWorkspace } from '../context/WorkspaceContext';
 import type {
   GitHubExplainRepoResponse,
@@ -58,6 +60,14 @@ interface ServerPreset {
 }
 
 const SERVER_PRESETS: ServerPreset[] = [
+  {
+    label: 'AutoOps AI (MCP)',
+    name: 'AutoOps AI',
+    description: 'AutoOps AI incident triage, error reporting & automated remediation MCP server',
+    transport: 'streamable_http',
+    url: 'https://your-autoops-server.example.com/mcp',
+    headers: [{ key: 'Authorization', value: 'Bearer ' }],
+  },
   {
     label: 'Remote HTTP MCP',
     name: '',
@@ -304,6 +314,8 @@ export function ConnectorsPage() {
   const [explainingFile, setExplainingFile] = useState(false);
   const [activeFile, setActiveFile] = useState<GitHubFileReadResponse | null>(null);
   const [copiedCode, setCopiedCode] = useState(false);
+  const [selectedLines, setSelectedLines] = useState<{ start: number; end: number } | null>(null);
+  const [issueModalContext, setIssueModalContext] = useState<IssueFileContext | null>(null);
 
   const [explainingRepo, setExplainingRepo] = useState(false);
   const [explainStatus, setExplainStatus] = useState('');
@@ -390,6 +402,7 @@ export function ConnectorsPage() {
     setRepoNotice(null);
     setActiveFile(null);
     setSelectedFilePath(null);
+    setSelectedLines(null);
     setFullExplainReport(null);
     setStreamExplanations([]);
     setPaneTab('viewer');
@@ -427,6 +440,7 @@ export function ConnectorsPage() {
     if (!targetUrl) return;
 
     setSelectedFilePath(filePath);
+    if (!explain) setSelectedLines(null);
     setPaneTab('viewer');
     setRepoError(null);
     if (explain) setExplainingFile(true);
@@ -541,6 +555,67 @@ export function ConnectorsPage() {
     navigator.clipboard.writeText(activeFile.content);
     setCopiedCode(true);
     setTimeout(() => setCopiedCode(false), 1600);
+  };
+
+  const handleLineClick = (lineNo: number, shiftKey: boolean) => {
+    setSelectedLines((prev) => {
+      if (shiftKey && prev) {
+        return {
+          start: Math.min(prev.start, lineNo),
+          end: Math.max(prev.end, lineNo),
+        };
+      }
+      if (prev && prev.start === lineNo && prev.end === lineNo) {
+        return null;
+      }
+      return { start: lineNo, end: lineNo };
+    });
+  };
+
+  const openIssueModalForActiveFile = (overrideStart?: number, overrideEnd?: number) => {
+    if (!activeFile || !overview) return;
+    const s = overrideStart ?? selectedLines?.start ?? null;
+    const e = overrideEnd ?? selectedLines?.end ?? s;
+    setIssueModalContext({
+      repoFullName: overview.full_name,
+      repoUrl: overview.html_url,
+      ref: overview.ref,
+      filePath: activeFile.file_path,
+      language: activeFile.language,
+      blobUrl: activeFile.blob_url,
+      fileStartLine: activeFile.start_line,
+      fileTotalLines: activeFile.total_lines,
+      fileContent: activeFile.content,
+      fileExplanation: activeFile.explanation,
+      initialStartLine: s,
+      initialEndLine: e,
+    });
+  };
+
+  const openIssueModalForWalkthroughFile = (item: GitHubFileExplanation) => {
+    if (!overview) return;
+    setIssueModalContext({
+      repoFullName: overview.full_name,
+      repoUrl: overview.html_url,
+      ref: overview.ref,
+      filePath: item.path,
+      language: item.language,
+      blobUrl: item.blob_url,
+      fileStartLine: 1,
+      fileTotalLines: item.line_count,
+      fileContent:
+        activeFile && activeFile.file_path === item.path ? activeFile.content : '',
+      fileExplanation: `${item.role}: ${item.summary}`,
+      initialStartLine: null,
+      initialEndLine: null,
+    });
+  };
+
+  const handleConnectAutoOpsShortcut = () => {
+    setIssueModalContext(null);
+    setTopTab('servers');
+    setShowAddForm(true);
+    applyPreset(SERVER_PRESETS[0]);
   };
 
   // -------------------------------------------------------------------------
@@ -1185,7 +1260,30 @@ export function ConnectorsPage() {
                       </div>
 
                       {paneTab === 'viewer' && activeFile && (
-                        <div className="flex items-center gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => openIssueModalForActiveFile()}
+                            className="px-3 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-opacity hover:opacity-90"
+                            style={{
+                              backgroundColor: 'var(--danger-soft)',
+                              border: '1px solid var(--danger-border)',
+                              color: 'var(--danger)',
+                            }}
+                            title="Send an error or bug in this file directly to AutoOps AI via MCP"
+                          >
+                            <Bug className="w-3.5 h-3.5" />
+                            <span>
+                              {selectedLines
+                                ? `Send L${selectedLines.start}${
+                                    selectedLines.end !== selectedLines.start
+                                      ? `–${selectedLines.end}`
+                                      : ''
+                                  } to AutoOps`
+                                : 'Send to AutoOps'}
+                            </span>
+                          </button>
+
                           <button
                             type="button"
                             onClick={() => handleSelectFile(activeFile.file_path, undefined, undefined, true)}
@@ -1281,30 +1379,119 @@ export function ConnectorsPage() {
                               </div>
                             )}
 
+                            {/* Selected Lines Action Banner OR Subtle Tip */}
+                            {selectedLines ? (
+                              <div
+                                className="rounded-xl px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-xs"
+                                style={{
+                                  backgroundColor: 'var(--danger-soft)',
+                                  border: '1px solid var(--danger-border)',
+                                }}
+                              >
+                                <span
+                                  className="font-medium inline-flex items-center gap-1.5"
+                                  style={{ color: 'var(--danger)' }}
+                                >
+                                  <Bug className="w-3.5 h-3.5 shrink-0" />
+                                  <span>
+                                    Selected{' '}
+                                    {selectedLines.start === selectedLines.end
+                                      ? `Line ${selectedLines.start}`
+                                      : `Lines ${selectedLines.start}–${selectedLines.end} (${
+                                          selectedLines.end - selectedLines.start + 1
+                                        } lines)`}
+                                  </span>
+                                </span>
+                                <div className="flex items-center gap-2">
+                                  <button
+                                    type="button"
+                                    onClick={() => openIssueModalForActiveFile()}
+                                    className="px-2.5 py-1 rounded-lg text-[11px] font-semibold cursor-pointer"
+                                    style={{ backgroundColor: 'var(--danger)', color: '#ffffff' }}
+                                  >
+                                    Send Issue to AutoOps AI
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setSelectedLines(null)}
+                                    className="px-2 py-1 rounded-lg text-[11px] font-medium cursor-pointer"
+                                    style={{ color: 'var(--ink-secondary)' }}
+                                  >
+                                    Clear
+                                  </button>
+                                </div>
+                              </div>
+                            ) : (
+                              <div
+                                className="text-[11px] flex items-center justify-between gap-2"
+                                style={{ color: 'var(--ink-muted)' }}
+                              >
+                                <span>
+                                  Tip: Click any line number (Shift+click for a range) or hover the
+                                  bug icon to report an error directly to AutoOps AI.
+                                </span>
+                              </div>
+                            )}
+
                             {/* Numbered Source Code */}
                             <div
-                              className="rounded-xl overflow-x-auto font-mono-tech text-[12px] leading-relaxed p-3"
+                              className="rounded-xl overflow-x-auto font-mono-tech text-[12px] leading-relaxed py-2"
                               style={{
                                 backgroundColor: 'var(--bg-surface-2)',
                                 border: '1px solid var(--border-subtle)',
                               }}
                             >
-                              {activeFile.content.split('\n').map((line, i) => (
-                                <div key={i} className="flex gap-3 hover:opacity-90">
-                                  <span
-                                    className="select-none w-9 text-right shrink-0 opacity-45"
-                                    style={{ color: 'var(--ink-muted)' }}
+                              {activeFile.content.split('\n').map((line, i) => {
+                                const lineNo = activeFile.start_line + i;
+                                const isHighlighted =
+                                  selectedLines !== null &&
+                                  lineNo >= selectedLines.start &&
+                                  lineNo <= selectedLines.end;
+                                return (
+                                  <div
+                                    key={i}
+                                    className="group flex items-start gap-2 px-2.5 transition-colors"
+                                    style={
+                                      isHighlighted
+                                        ? {
+                                            backgroundColor: 'var(--danger-soft)',
+                                            borderLeft: '2px solid var(--danger)',
+                                          }
+                                        : { borderLeft: '2px solid transparent' }
+                                    }
                                   >
-                                    {activeFile.start_line + i}
-                                  </span>
-                                  <span
-                                    className="whitespace-pre"
-                                    style={{ color: 'var(--ink-primary)' }}
-                                  >
-                                    {line}
-                                  </span>
-                                </div>
-                              ))}
+                                    <button
+                                      type="button"
+                                      onClick={() => openIssueModalForActiveFile(lineNo, lineNo)}
+                                      className="opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity mt-0.5 shrink-0 cursor-pointer"
+                                      style={{ color: 'var(--danger)' }}
+                                      title={`Report error at line ${lineNo} to AutoOps AI`}
+                                      aria-label={`Report error at line ${lineNo}`}
+                                    >
+                                      <Bug className="w-3 h-3" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={(e) => handleLineClick(lineNo, e.shiftKey)}
+                                      className="select-none w-9 text-right shrink-0 cursor-pointer hover:underline"
+                                      style={{
+                                        color: isHighlighted ? 'var(--danger)' : 'var(--ink-muted)',
+                                        opacity: isHighlighted ? 1 : 0.55,
+                                        fontWeight: isHighlighted ? 700 : 400,
+                                      }}
+                                      title="Click to select line (Shift+click for range)"
+                                    >
+                                      {lineNo}
+                                    </button>
+                                    <span
+                                      className="whitespace-pre flex-1"
+                                      style={{ color: 'var(--ink-primary)' }}
+                                    >
+                                      {line}
+                                    </span>
+                                  </div>
+                                );
+                              })}
                             </div>
                           </>
                         ) : (
@@ -1434,12 +1621,28 @@ export function ConnectorsPage() {
                                         {item.role}
                                       </span>
                                     </div>
-                                    <span
-                                      className="font-mono-tech text-[10.5px]"
-                                      style={{ color: 'var(--ink-muted)' }}
-                                    >
-                                      {item.language} · {item.line_count}L
-                                    </span>
+                                    <div className="flex items-center gap-2 shrink-0">
+                                      <span
+                                        className="font-mono-tech text-[10.5px]"
+                                        style={{ color: 'var(--ink-muted)' }}
+                                      >
+                                        {item.language} · {item.line_count}L
+                                      </span>
+                                      <button
+                                        type="button"
+                                        onClick={() => openIssueModalForWalkthroughFile(item)}
+                                        className="px-2 py-0.5 rounded-md text-[10.5px] font-semibold inline-flex items-center gap-1 cursor-pointer transition-opacity hover:opacity-90"
+                                        style={{
+                                          backgroundColor: 'var(--danger-soft)',
+                                          border: '1px solid var(--danger-border)',
+                                          color: 'var(--danger)',
+                                        }}
+                                        title={`Report an issue in ${item.path} to AutoOps AI`}
+                                      >
+                                        <Bug className="w-3 h-3" />
+                                        <span>AutoOps</span>
+                                      </button>
+                                    </div>
                                   </div>
 
                                   <p
@@ -2201,6 +2404,15 @@ export function ConnectorsPage() {
           </div>
         )}
       </div>
+
+      {/* Direct File Issue -> AutoOps AI (or any MCP server) Modal */}
+      <SendIssueModal
+        open={issueModalContext !== null}
+        context={issueModalContext}
+        mcpServers={mcpServers}
+        onClose={() => setIssueModalContext(null)}
+        onConnectAutoOps={handleConnectAutoOpsShortcut}
+      />
     </div>
   );
 }

@@ -11,6 +11,10 @@ import type {
   ChatResponse,
   ChunkingStrategy,
   CreateMCPServerPayload,
+  DiagnoseFileIssuePayload,
+  DiagnoseFileIssueResponse,
+  DispatchFileIssuePayload,
+  DispatchFileIssueResponse,
   DocumentRecord,
   GitHubExplainRepoResponse,
   GitHubFileExplanation,
@@ -578,5 +582,32 @@ export const api = {
       }
     }
     if (buffer.trim()) processFrame(buffer);
+  },
+
+  // -------------------------------------------------------------------------
+  // Direct File Issue Diagnosis & Dispatch to AutoOps AI (or any MCP Server)
+  // -------------------------------------------------------------------------
+  async diagnoseFileIssue(
+    payload: DiagnoseFileIssuePayload,
+  ): Promise<DiagnoseFileIssueResponse> {
+    return handleJson<DiagnoseFileIssueResponse>(
+      await authFetch('/api/mcp/issues/diagnose', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      }),
+    );
+  },
+
+  async dispatchFileIssue(
+    payload: DispatchFileIssuePayload,
+  ): Promise<DispatchFileIssueResponse> {
+    return handleJson<DispatchFileIssueResponse>(
+      await authFetch('/api/mcp/issues/dispatch', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      }),
+    );
   },
 };

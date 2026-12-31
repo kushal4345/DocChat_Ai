@@ -440,3 +440,57 @@ export interface ActiveGitHubRepoContext {
   fullName: string;
   ref: string;
 }
+
+export type IssueSeverity = 'low' | 'medium' | 'high' | 'critical';
+
+export interface DiagnoseFileIssuePayload {
+  repo_full_name?: string;
+  repo_url?: string;
+  ref?: string;
+  file_path: string;
+  language?: string;
+  start_line?: number;
+  end_line?: number;
+  code_snippet?: string;
+  user_note?: string;
+}
+
+export interface DiagnoseFileIssueResponse {
+  title: string;
+  severity: IssueSeverity;
+  error_description: string;
+  suspected_root_cause: string;
+  suggested_fix: string;
+}
+
+export interface DispatchFileIssuePayload {
+  server_id?: string;
+  tool_name?: string;
+  title: string;
+  error_description: string;
+  severity: IssueSeverity;
+  repo_full_name?: string;
+  repo_url?: string;
+  ref?: string;
+  file_path?: string;
+  language?: string;
+  blob_url?: string;
+  start_line?: number;
+  end_line?: number;
+  code_snippet?: string;
+  file_explanation?: string;
+  override_arguments?: Record<string, unknown>;
+  dry_run?: boolean;
+}
+
+export interface DispatchFileIssueResponse {
+  dispatched: boolean;
+  server_id: string;
+  server_name: string;
+  tool_name: string;
+  mapped_arguments: Record<string, unknown>;
+  is_error: boolean;
+  content: string;
+  source_url: string | null;
+  duration_ms: number;
+}

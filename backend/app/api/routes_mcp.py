@@ -33,6 +33,10 @@ from app.api.deps import ServiceContainer, get_container
 from app.core.auth import get_current_user_or_none
 from app.models.schemas import (
     CreateMCPServerRequest,
+    DiagnoseFileIssueRequest,
+    DiagnoseFileIssueResponse,
+    DispatchFileIssueRequest,
+    DispatchFileIssueResponse,
     GitHubExplainRepoRequest,
     GitHubExplainRepoResponse,
     GitHubFileReadRequest,
@@ -283,5 +287,36 @@ async def index_github_repo(
             force_reindex=request.force_reindex,
             owner_id=owner_id,
         )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+
+# =============================================================================
+# 3. Direct File Issue Diagnosis & Dispatch to AutoOps AI (or any MCP Server)
+# =============================================================================
+
+
+@router.post("/issues/diagnose", response_model=DiagnoseFileIssueResponse)
+async def diagnose_file_issue(
+    request: DiagnoseFileIssueRequest,
+    container: ServiceContainer = Depends(get_container),  # noqa: B008
+    _current_user: UserRecord | None = Depends(get_current_user_or_none),  # noqa: B008
+) -> DiagnoseFileIssueResponse:
+    """Analyze a code snippet / error note with AI to draft a structured AutoOps issue."""
+    return await container.issue_dispatcher.diagnose_file_issue(request)
+
+
+@router.post("/issues/dispatch", response_model=DispatchFileIssueResponse)
+async def dispatch_file_issue(
+    request: DispatchFileIssueRequest,
+    container: ServiceContainer = Depends(get_container),  # noqa: B008
+    current_user: UserRecord | None = Depends(get_current_user_or_none),  # noqa: B008
+) -> DispatchFileIssueResponse:
+    """Map file error context to AutoOps AI's (or any MCP server's) tool schema and send it."""
+    owner_id = current_user.user_id if current_user else None
+    try:
+        return await container.issue_dispatcher.dispatch_file_issue(request, owner_id=owner_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc

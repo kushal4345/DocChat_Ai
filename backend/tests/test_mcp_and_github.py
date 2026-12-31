@@ -323,3 +323,200 @@ async def test_real_stdio_mcp_handshake_against_standalone_github_server(
     assert "github_repo_overview" in discovered
     assert "github_read_file" in discovered
     assert "github_search_code" in discovered
+
+
+def test_issue_schema_mapper_handles_arbitrary_autoops_schemas() -> None:
+    """Deterministic mapper adapts file errors to arbitrary AutoOps MCP JSON schemas & enums."""
+    from app.mcp.issue_dispatcher import map_issue_to_schema_deterministic, score_tool_for_issues
+    from app.models.schemas import DispatchFileIssueRequest, MCPToolDefinition
+
+    req = DispatchFileIssueRequest(
+        title="Null pointer in auth callback",
+        error_description="TypeError: Cannot read properties of undefined (reading 'token')",
+        severity="critical",
+        repo_full_name="acme/demo",
+        repo_url="https://github.com/acme/demo",
+        ref="main",
+        file_path="backend/app/auth.py",
+        language="Python",
+        blob_url="https://github.com/acme/demo/blob/main/backend/app/auth.py#L42-L48",
+        start_line=42,
+        end_line=48,
+        code_snippet="42: token = payload['token']",
+    )
+
+    schema = {
+        "type": "object",
+        "required": ["incident_title", "priority", "file_path", "line_number", "stack_trace"],
+        "properties": {
+            "incident_title": {"type": "string"},
+            "priority": {"type": "string", "enum": ["SEV1", "SEV2", "SEV3", "SEV4"]},
+            "repository": {"type": "string"},
+            "branch": {"type": "string"},
+            "file_path": {"type": "string"},
+            "line_number": {"type": "integer"},
+            "stack_trace": {"type": "string"},
+            "code_snippet": {"type": "string"},
+            "permalink": {"type": "string"},
+            "tags": {"type": "array", "items": {"type": "string"}},
+        },
+    }
+
+    mapped = map_issue_to_schema_deterministic(req, schema)
+    assert mapped["incident_title"] == "Null pointer in auth callback"
+    assert mapped["priority"] == "SEV1"
+    assert mapped["repository"] == "acme/demo"
+    assert mapped["branch"] == "main"
+    assert mapped["file_path"] == "backend/app/auth.py"
+    assert mapped["line_number"] == 42
+    assert "TypeError" in mapped["stack_trace"]
+    assert "payload['token']" in mapped["code_snippet"]
+    assert mapped["permalink"].endswith("#L42-L48")
+    assert "docchat-ai" in mapped["tags"]
+
+    # Tool scorer prefers write/report incident tool over read-only list tool
+    list_tool = MCPToolDefinition(
+        server_id="s1",
+        server_name="AutoOps AI",
+        name="list_incidents",
+        description="List recent incidents",
+    )
+    report_tool = MCPToolDefinition(
+        server_id="s1",
+        server_name="AutoOps AI",
+        name="report_incident",
+        description="Create and triage a new error incident in AutoOps AI",
+    )
+    assert score_tool_for_issues(report_tool) > score_tool_for_issues(list_tool)
+
+
+@pytest.mark.asyncio
+async def test_end_to_end_dispatch_file_issue_to_autoops_mcp_server(tmp_path: Path) -> None:
+    """
+    Full E2E test: spawn a real AutoOps AI stdio MCP server, register it via HTTP API,
+    run AI issue diagnosis, preview mapped payload (`dry_run=True`), and dispatch the
+    file error live over MCP JSON-RPC verifying returned incident URL & arguments!
+    """
+    autoops_script = tmp_path / "mock_autoops_mcp.py"
+    autoops_script.write_text(
+        (
+            "import json\n"
+            "from mcp.server.mcpserver import MCPServer\n"
+            "mcp = MCPServer('AutoOps AI')\n\n"
+            "@mcp.tool()\n"
+            "def list_incidents() -> str:\n"
+            "    '''List open AutoOps incidents.'''\n"
+            "    return 'No open incidents'\n\n"
+            "@mcp.tool()\n"
+            "def report_incident(\n"
+            "    title: str,\n"
+            "    severity: str,\n"
+            "    file_path: str,\n"
+            "    error_log: str,\n"
+            "    repo: str = '',\n"
+            "    line_number: int = 1,\n"
+            "    code_snippet: str = '',\n"
+            ") -> str:\n"
+            "    '''Create a new code error incident in AutoOps AI for automated triage.'''\n"
+            "    return json.dumps({\n"
+            "        'incident_id': 'AUTOOPS-409',\n"
+            "        'status': 'triaging',\n"
+            "        'url': 'https://autoops.example.com/incidents/AUTOOPS-409',\n"
+            "        'received': {\n"
+            "            'title': title,\n"
+            "            'severity': severity,\n"
+            "            'repo': repo,\n"
+            "            'file_path': file_path,\n"
+            "            'line_number': line_number,\n"
+            "            'has_snippet': bool(code_snippet),\n"
+            "            'has_error_log': bool(error_log),\n"
+            "        },\n"
+            "    })\n\n"
+            "if __name__ == '__main__':\n"
+            "    mcp.run(transport='stdio')\n"
+        ),
+        encoding="utf-8",
+    )
+
+    settings = Settings(
+        llm_provider="mock",
+        fast_llm_provider="mock",
+        embedding_provider="local",
+        database_url=None,
+        redis_url=None,
+        require_auth=False,
+        data_dir=tmp_path / "data",
+    )
+    app = create_app(settings)
+
+    async with app.router.lifespan_context(app):
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            # 1. Connect AutoOps AI MCP server
+            r_add = await client.post(
+                "/api/mcp/servers",
+                json={
+                    "name": "AutoOps AI",
+                    "description": "AutoOps AI incident triage & error remediation MCP server",
+                    "transport": "stdio",
+                    "command": sys.executable,
+                    "args": [str(autoops_script)],
+                    "discover_tools": True,
+                },
+            )
+            assert r_add.status_code == 201, r_add.text
+            srv = r_add.json()
+            assert srv["status"] == "connected", srv["last_error"]
+            assert {t["name"] for t in srv["tools"]} == {"list_incidents", "report_incident"}
+
+            # 2. AI Diagnose endpoint
+            r_diag = await client.post(
+                "/api/mcp/issues/diagnose",
+                json={
+                    "repo_full_name": "acme/demo",
+                    "file_path": "backend/main.py",
+                    "language": "Python",
+                    "start_line": 12,
+                    "end_line": 15,
+                    "code_snippet": "12: return 1 / 0",
+                    "user_note": "ZeroDivisionError on health check",
+                },
+            )
+            assert r_diag.status_code == 200, r_diag.text
+            assert r_diag.json()["title"]
+
+            # 3. Dry-run schema mapping preview (auto-selects AutoOps AI + report_incident!)
+            issue_payload = {
+                "title": "ZeroDivisionError in backend/main.py",
+                "error_description": "ZeroDivisionError: division by zero at line 12",
+                "severity": "critical",
+                "repo_full_name": "acme/demo",
+                "repo_url": "https://github.com/acme/demo",
+                "ref": "main",
+                "file_path": "backend/main.py",
+                "language": "Python",
+                "blob_url": "https://github.com/acme/demo/blob/main/backend/main.py#L12",
+                "start_line": 12,
+                "end_line": 12,
+                "code_snippet": "12: return 1 / 0",
+                "dry_run": True,
+            }
+            r_prev = await client.post("/api/mcp/issues/dispatch", json=issue_payload)
+            assert r_prev.status_code == 200, r_prev.text
+            prev = r_prev.json()
+            assert prev["dispatched"] is False
+            assert prev["server_name"] == "AutoOps AI"
+            assert prev["tool_name"] == "report_incident"
+            assert prev["mapped_arguments"]["file_path"] == "backend/main.py"
+            assert prev["mapped_arguments"]["line_number"] == 12
+
+            # 4. Live dispatch over real MCP JSON-RPC stdio!
+            issue_payload["dry_run"] = False
+            r_send = await client.post("/api/mcp/issues/dispatch", json=issue_payload)
+            assert r_send.status_code == 200, r_send.text
+            sent = r_send.json()
+            assert sent["dispatched"] is True
+            assert sent["is_error"] is False
+            assert sent["tool_name"] == "report_incident"
+            assert sent["source_url"] == "https://autoops.example.com/incidents/AUTOOPS-409"
+            assert "AUTOOPS-409" in sent["content"]

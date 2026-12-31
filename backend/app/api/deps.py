@@ -41,6 +41,7 @@ from app.guardrails.semantic_cache import SemanticCache
 from app.ingestion.pipeline import IngestionPipeline
 from app.mcp.github_client import GitHubRepoClient
 from app.mcp.hub import MCPHub
+from app.mcp.issue_dispatcher import MCPIssueDispatcher
 from app.mcp.repo_explainer import GitHubRepoExplainer
 from app.providers.base import EmbeddingProvider, LLMProvider
 from app.providers.cached_embed import CachedEmbeddingProvider
@@ -89,6 +90,7 @@ class ServiceContainer:
     github_client: GitHubRepoClient
     mcp_hub: MCPHub
     repo_explainer: GitHubRepoExplainer
+    issue_dispatcher: MCPIssueDispatcher
     evaluator: RAGEvaluator
 
     @property
@@ -225,6 +227,10 @@ def build_service_container(settings: Settings) -> ServiceContainer:
         redis_store=redis_store,
         ingestion=ingestion,
     )
+    issue_dispatcher = MCPIssueDispatcher(
+        mcp_hub=mcp_hub,
+        fast_llm=fast_llm,
+    )
     orchestrator = AgenticRAGOrchestrator(
         settings=settings,
         llm=llm,
@@ -265,6 +271,7 @@ def build_service_container(settings: Settings) -> ServiceContainer:
         github_client=github_client,
         mcp_hub=mcp_hub,
         repo_explainer=repo_explainer,
+        issue_dispatcher=issue_dispatcher,
         evaluator=evaluator,
     )
 

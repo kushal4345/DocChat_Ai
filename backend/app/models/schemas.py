@@ -737,3 +737,66 @@ class GitHubIndexRepoResponse(BaseModel):
     deduplicated: bool = False
     warnings: list[str] = Field(default_factory=list)
     duration_ms: float = 0.0
+
+
+IssueSeverity = Literal["low", "medium", "high", "critical"]
+
+
+class DiagnoseFileIssueRequest(BaseModel):
+    """Ask AI to analyze a code snippet / error note and draft an AutoOps issue report."""
+
+    repo_full_name: str = Field(default="", max_length=300)
+    repo_url: str = Field(default="", max_length=500)
+    ref: str = Field(default="main", max_length=120)
+    file_path: str = Field(..., min_length=1, max_length=500)
+    language: str = Field(default="Text", max_length=80)
+    start_line: int | None = Field(default=None, ge=1)
+    end_line: int | None = Field(default=None, ge=1)
+    code_snippet: str = Field(default="", max_length=20000)
+    user_note: str = Field(default="", max_length=6000)
+
+
+class DiagnoseFileIssueResponse(BaseModel):
+    """Structured AI diagnosis ready to dispatch to AutoOps AI (or any MCP server)."""
+
+    title: str
+    severity: IssueSeverity = "high"
+    error_description: str
+    suspected_root_cause: str = ""
+    suggested_fix: str = ""
+
+
+class DispatchFileIssueRequest(BaseModel):
+    """Send a file error/issue directly to AutoOps AI (or any connected external MCP server)."""
+
+    server_id: str | None = Field(default=None, max_length=120)
+    tool_name: str | None = Field(default=None, max_length=160)
+    title: str = Field(..., min_length=2, max_length=300)
+    error_description: str = Field(..., min_length=2, max_length=12000)
+    severity: IssueSeverity = "high"
+    repo_full_name: str = Field(default="", max_length=300)
+    repo_url: str = Field(default="", max_length=500)
+    ref: str = Field(default="main", max_length=120)
+    file_path: str = Field(default="", max_length=500)
+    language: str = Field(default="", max_length=80)
+    blob_url: str = Field(default="", max_length=800)
+    start_line: int | None = Field(default=None, ge=1)
+    end_line: int | None = Field(default=None, ge=1)
+    code_snippet: str = Field(default="", max_length=20000)
+    file_explanation: str | None = Field(default=None, max_length=6000)
+    override_arguments: dict[str, Any] | None = None
+    dry_run: bool = False
+
+
+class DispatchFileIssueResponse(BaseModel):
+    """Result of schema-mapping and/or dispatching a file issue to an MCP server."""
+
+    dispatched: bool = True
+    server_id: str
+    server_name: str
+    tool_name: str
+    mapped_arguments: dict[str, Any] = Field(default_factory=dict)
+    is_error: bool = False
+    content: str = ""
+    source_url: str | None = None
+    duration_ms: float = 0.0
