@@ -1,7 +1,8 @@
 """
 Shared pytest fixtures for fast, deterministic, offline RAG testing.
-Every test gets its own isolated temp directory (SQLite + Qdrant + BM25)
-and clean teardown so tests never interfere or leave Windows file locks.
+Every test gets its own isolated temp directory (Qdrant + BM25) plus pure
+in-memory RelationalStore & RedisCacheStore (explicitly `database_url=None`
+and `redis_url=None` so offline tests NEVER touch live Neon or Upstash!).
 """
 
 from __future__ import annotations
@@ -31,9 +32,12 @@ def test_settings(tmp_path: Path) -> Settings:
         embedding_provider="local",
         embedding_dim=256,
         data_dir=tmp_path / "data",
+        database_url=None,
+        redis_url=None,
         qdrant_url=None,
         reranker_backend="lexical",
         enable_semantic_cache=True,
+        enable_prompt_caching=True,
         enable_prompt_injection_guard=True,
     )
 
