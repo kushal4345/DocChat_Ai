@@ -166,12 +166,28 @@ export function EvaluationPanel({ config }: EvaluationPanelProps) {
               <Activity className="w-4 h-4 text-emerald-400" />
               Live Telemetry & Semantic Cache
             </h3>
-            <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
-              <MetricCard label="Total Queries" value={String(telemetry.total_queries)} />
+            <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
+              <MetricCard label="Total Queries" value={String(telemetry.total_queries)} sub="Neon PostgreSQL" />
               <MetricCard label="Avg Latency" value={`${telemetry.avg_latency_ms.toFixed(0)} ms`} />
-              <MetricCard label="Cache Hit Rate" value={pct(telemetry.cache_hit_rate)} sub={`${telemetry.semantic_cache.active_entries} active · v${telemetry.semantic_cache.corpus_version}`} color="text-amber-400" />
-              <MetricCard label="Avg Faithfulness" value={pct(telemetry.avg_faithfulness)} color="text-emerald-400" />
-              <MetricCard label="Total Tokens" value={telemetry.total_tokens.toLocaleString()} />
+              <MetricCard
+                label="L1 Semantic Cache"
+                value={pct(telemetry.cache_hit_rate)}
+                sub={`${telemetry.semantic_cache.active_entries} keys · v${telemetry.semantic_cache.corpus_version}`}
+                color="text-amber-400"
+              />
+              <MetricCard
+                label="L2 Embed Cache"
+                value={pct(telemetry.semantic_cache.embedding_cache_hit_rate ?? 0)}
+                sub={`${telemetry.semantic_cache.embedding_cache_hits ?? 0} hits · ${telemetry.semantic_cache.backend ?? 'redis'}`}
+                color="text-sky-400"
+              />
+              <MetricCard
+                label="KV Prompt Cached"
+                value={(telemetry.total_cached_tokens ?? 0).toLocaleString()}
+                sub="Saved input tokens"
+                color="text-violet-400"
+              />
+              <MetricCard label="Avg Faithfulness" value={pct(telemetry.avg_faithfulness)} sub={`${telemetry.total_tokens.toLocaleString()} tot tok`} color="text-emerald-400" />
             </div>
 
             {telemetry.recent_traces.length > 0 && (

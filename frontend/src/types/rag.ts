@@ -162,6 +162,8 @@ export interface ChatResponse {
   trace: AgentStep[];
   verification: VerificationResult | null;
   cache_hit: boolean;
+  prompt_cache_hit?: boolean;
+  cached_tokens?: number;
   total_latency_ms: number;
   prompt_tokens: number;
   completion_tokens: number;
@@ -228,20 +230,27 @@ export interface TelemetrySummary {
   cache_hit_rate: number;
   avg_faithfulness: number;
   total_tokens: number;
+  total_cached_tokens?: number;
   semantic_cache: {
     corpus_version: number;
     active_entries: number;
     total_hits: number;
+    backend?: string;
+    embedding_cache_hits?: number;
+    embedding_cache_misses?: number;
+    embedding_cache_hit_rate?: number;
+    prompt_cache_handles_reused?: number;
   };
   recent_traces: Array<{
     id: number;
     session_id: string;
     query: string;
     route: string;
-    cache_hit: number;
+    cache_hit: number | boolean;
     total_latency_ms: number;
     prompt_tokens: number;
     completion_tokens: number;
+    cached_tokens?: number;
     faithfulness_score: number | null;
     citation_count: number;
     created_at: string;
@@ -253,8 +262,13 @@ export interface SystemInfo {
   environment: string;
   llm_provider: string;
   llm_model: string;
+  fast_llm_provider?: string;
+  fast_llm_model?: string;
   embedding_provider: string;
   embedding_dim: number;
+  database_backend?: string;
+  cache_backend?: string;
+  prompt_caching_enabled?: boolean;
   vector_store_mode: string;
   documents_count: number;
   vector_points_count: number;
@@ -264,5 +278,8 @@ export interface SystemInfo {
     corpus_version: number;
     active_entries: number;
     total_hits: number;
+    backend?: string;
+    embedding_cache_hits?: number;
+    embedding_cache_hit_rate?: number;
   };
 }

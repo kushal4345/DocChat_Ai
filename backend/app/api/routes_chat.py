@@ -106,8 +106,8 @@ async def get_history(
     limit: int = 30,
     container: ServiceContainer = Depends(get_container),  # noqa: B008
 ) -> list[ConversationMessage]:
-    """Fetch conversation memory for a chat session."""
-    return await container.sqlite_store.get_chat_history(session_id, limit=limit)
+    """Fetch conversation memory for a chat session from Neon PostgreSQL."""
+    return await container.db_store.get_chat_history(session_id, limit=limit)
 
 
 @router.delete("/history/{session_id}")
@@ -116,5 +116,5 @@ async def clear_history(
     container: ServiceContainer = Depends(get_container),  # noqa: B008
 ) -> dict[str, Any]:
     """Reset conversation memory for a session."""
-    await container.sqlite_store.clear_chat_history(session_id)
+    await container.db_store.clear_chat_history(session_id)
     return {"cleared": True, "session_id": session_id}

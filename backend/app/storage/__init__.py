@@ -1,1 +1,1 @@
-"""Persistence layer: SQLite metadata/cache/memory, Qdrant dense vectors, BM25 sparse index."""
+"""Persistence layer: Neon PostgreSQL (asyncpg), Upstash Redis caching, Qdrant dense vectors, BM25 sparse index."""

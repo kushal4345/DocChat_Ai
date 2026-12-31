@@ -96,7 +96,7 @@ class ParsedPage(BaseModel):
 
 class ParentChunk(BaseModel):
     """
-    Large context block stored in SQLite for Parent-Child (Small-to-Big) RAG.
+    Large context block stored in Neon PostgreSQL for Parent-Child (Small-to-Big) RAG.
     Child chunks reference this via `parent_id`.
     """
 
@@ -132,7 +132,7 @@ class ChildChunk(BaseModel):
 
 
 class DocumentRecord(BaseModel):
-    """Metadata for an indexed document persisted in SQLite."""
+    """Metadata for an indexed document persisted in Neon PostgreSQL."""
 
     doc_id: str
     filename: str

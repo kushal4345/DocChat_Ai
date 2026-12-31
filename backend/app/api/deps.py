@@ -1,17 +1,30 @@
 """
 ===============================================================================
-DEPENDENCY INJECTION CONTAINER (Wiring the Entire RAG Stack Cleanly)
+DEPENDENCY INJECTION CONTAINER (Neon Postgres + Upstash Redis + Tiered LLMs)
 ===============================================================================
 Production Engineering Note:
 Instead of scattering global singletons across modules (which breaks test
 isolation and makes lifecycle cleanup fragile), `ServiceContainer` instantiates
-and wires every component in one transparent place, managed cleanly by FastAPI's
-`lifespan` context manager.
+and wires the ENTIRE DocChat AI production stack in one transparent place:
+
+1. **Neon Serverless PostgreSQL (`PostgresStore`)**: Durable ACID store for
+   documents, Parent/Child chunks, multi-turn chat memory, and query traces.
+   (Zero SQLite! Falls back to `InMemoryRelationalStore` only in offline CI
+   unit tests when `DATABASE_URL` is intentionally unset.)
+2. **Upstash Serverless Redis (`RedisCacheStore`)**: Powers L1 Semantic Query
+   Cache, L2 Dense Embedding Cache (`CachedEmbeddingProvider`), L3 Explicit
+   Prompt Cache handle sharing, and Distributed ZSET Rate Limiting!
+3. **Prompt Cache Manager (`PromptCacheManager`)**: Enforces prefix-stable
+   KV ordering + coordinates Gemini Explicit Context Caching!
+4. **Tiered Model Routing (`llm` + `fast_llm`)**: Routes lightweight JSON
+   decisions (Router, Query Transform, CRAG Grader, LLM Reranker) to `fast_llm`
+   while primary `llm` handles Grounded Generation, Self-RAG & Summarization!
 ===============================================================================
 """
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 
 from fastapi import Request
@@ -21,17 +34,25 @@ from app.agent.orchestrator import AgenticRAGOrchestrator
 from app.agent.router import QueryRouter
 from app.agent.tools import AgentToolbelt
 from app.core.config import Settings
+from app.core.prompt_cache import PromptCacheManager
 from app.evaluation.evaluator import RAGEvaluator
 from app.guardrails.semantic_cache import SemanticCache
 from app.ingestion.pipeline import IngestionPipeline
 from app.providers.base import EmbeddingProvider, LLMProvider
-from app.providers.factory import create_embedding_provider, create_llm_provider
+from app.providers.cached_embed import CachedEmbeddingProvider
+from app.providers.factory import (
+    create_embedding_provider,
+    create_fast_llm_provider,
+    create_llm_provider,
+)
 from app.retrieval.context_builder import ContextBuilder
 from app.retrieval.hybrid_search import HybridRetriever
 from app.retrieval.query_transform import QueryTransformer
 from app.retrieval.reranker import RerankerService
 from app.storage.bm25_store import BM25Store
-from app.storage.sqlite_store import SQLiteStore
+from app.storage.postgres_store import PostgresStore
+from app.storage.redis_store import RedisCacheStore
+from app.storage.relational_base import InMemoryRelationalStore, RelationalStore
 from app.storage.vector_store import QdrantVectorStore
 from app.summarization.engine import SummarizationEngine
 
@@ -42,8 +63,11 @@ class ServiceContainer:
 
     settings: Settings
     llm: LLMProvider
+    fast_llm: LLMProvider
     embeddings: EmbeddingProvider
-    sqlite_store: SQLiteStore
+    db_store: RelationalStore
+    redis_store: RedisCacheStore
+    prompt_cache: PromptCacheManager
     vector_store: QdrantVectorStore
     bm25_store: BM25Store
     ingestion: IngestionPipeline
@@ -55,22 +79,68 @@ class ServiceContainer:
     orchestrator: AgenticRAGOrchestrator
     evaluator: RAGEvaluator
 
+    @property
+    def database_backend(self) -> str:
+        if not self.settings.database_url:
+            return "in_memory"
+        if "neon.tech" in self.settings.database_url.lower():
+            return "neon_postgres"
+        return "postgres"
+
     async def startup(self) -> None:
-        """Initialize async resources (SQLite WAL connection & schema)."""
-        await self.sqlite_store.initialize()
+        """Initialize Neon PostgreSQL pool/schema and Upstash Redis concurrently."""
+        await asyncio.gather(
+            self.db_store.initialize(),
+            self.redis_store.initialize(),
+        )
 
     async def shutdown(self) -> None:
-        """Gracefully close open database & vector store handles."""
+        """Gracefully close Qdrant, Redis, and Neon PostgreSQL connection pools."""
         self.vector_store.close()
-        await self.sqlite_store.close()
+        await asyncio.gather(
+            self.redis_store.close(),
+            self.db_store.close(),
+        )
 
 
 def build_service_container(settings: Settings) -> ServiceContainer:
     """Construct and wire the full DocChat AI RAG dependency graph."""
     llm = create_llm_provider(settings)
-    embeddings = create_embedding_provider(settings)
+    fast_llm = create_fast_llm_provider(settings, llm)
 
-    sqlite_store = SQLiteStore(settings.sqlite_path)
+    # Relational store: Neon Serverless PostgreSQL (zero SQLite!)
+    db_store: RelationalStore
+    if settings.database_url:
+        db_store = PostgresStore(
+            database_url=settings.database_url,
+            min_size=settings.db_pool_min_size,
+            max_size=settings.db_pool_max_size,
+        )
+    else:
+        db_store = InMemoryRelationalStore()
+
+    # Upstash Redis multi-layer cache & distributed rate limiter
+    redis_store = RedisCacheStore(
+        redis_url=settings.redis_url,
+        cache_ttl_seconds=settings.redis_cache_ttl_seconds,
+        embedding_ttl_seconds=settings.redis_embedding_cache_ttl_seconds,
+    )
+
+    # Wrap raw embedding provider with transparent Redis L2 Embedding Cache!
+    raw_embeddings = create_embedding_provider(settings)
+    embeddings: EmbeddingProvider = CachedEmbeddingProvider(
+        inner=raw_embeddings,
+        redis_store=redis_store,
+        ttl_seconds=settings.redis_embedding_cache_ttl_seconds,
+    )
+
+    prompt_cache = PromptCacheManager(
+        redis_store=redis_store,
+        enabled=settings.enable_prompt_caching,
+        min_explicit_tokens=settings.prompt_cache_min_tokens,
+        ttl_seconds=settings.prompt_cache_ttl_seconds,
+    )
+
     vector_store = QdrantVectorStore(
         collection_name=settings.qdrant_collection,
         vector_dim=embeddings.dimension,
@@ -83,7 +153,7 @@ def build_service_container(settings: Settings) -> ServiceContainer:
     ingestion = IngestionPipeline(
         settings=settings,
         embedding_provider=embeddings,
-        sqlite_store=sqlite_store,
+        db_store=db_store,
         vector_store=vector_store,
         bm25_store=bm25_store,
     )
@@ -93,22 +163,23 @@ def build_service_container(settings: Settings) -> ServiceContainer:
         bm25_store=bm25_store,
     )
     reranker = RerankerService(
-        llm=llm,
+        llm=fast_llm,
         cache_dir=str(settings.resolved_data_dir / "flashrank_cache"),
     )
-    context_builder = ContextBuilder(sqlite_store)
+    context_builder = ContextBuilder(db_store)
     semantic_cache = SemanticCache(
-        sqlite_store=sqlite_store,
+        db_store=db_store,
+        redis_store=redis_store,
         embedding_provider=embeddings,
         similarity_threshold=settings.semantic_cache_threshold,
     )
     summarizer = SummarizationEngine(
         llm=llm,
-        sqlite_store=sqlite_store,
+        db_store=db_store,
         hybrid_retriever=hybrid_retriever,
     )
     toolbelt = AgentToolbelt(
-        sqlite_store=sqlite_store,
+        db_store=db_store,
         hybrid_retriever=hybrid_retriever,
         reranker=reranker,
         summarizer=summarizer,
@@ -116,12 +187,13 @@ def build_service_container(settings: Settings) -> ServiceContainer:
     orchestrator = AgenticRAGOrchestrator(
         settings=settings,
         llm=llm,
-        sqlite_store=sqlite_store,
+        db_store=db_store,
         semantic_cache=semantic_cache,
-        router=QueryRouter(llm),
-        query_transformer=QueryTransformer(llm),
+        prompt_cache=prompt_cache,
+        router=QueryRouter(fast_llm),
+        query_transformer=QueryTransformer(fast_llm),
         toolbelt=toolbelt,
-        crag_grader=CRAGGrader(llm),
+        crag_grader=CRAGGrader(fast_llm),
         self_rag_verifier=SelfRAGVerifier(llm),
         context_builder=context_builder,
     )
@@ -130,8 +202,11 @@ def build_service_container(settings: Settings) -> ServiceContainer:
     return ServiceContainer(
         settings=settings,
         llm=llm,
+        fast_llm=fast_llm,
         embeddings=embeddings,
-        sqlite_store=sqlite_store,
+        db_store=db_store,
+        redis_store=redis_store,
+        prompt_cache=prompt_cache,
         vector_store=vector_store,
         bm25_store=bm25_store,
         ingestion=ingestion,

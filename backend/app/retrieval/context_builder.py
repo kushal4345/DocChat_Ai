@@ -8,7 +8,7 @@ context window passed to the LLM dramatically affects answer accuracy:
 
 1. PARENT-CHILD (SMALL-TO-BIG) EXPANSION:
    We indexed small 350-token child chunks for sharp retrieval precision. Now
-   we fetch each winning child's 1400-token `ParentChunk` from SQLite and
+   we fetch each winning child's 1400-token `ParentChunk` from Neon PostgreSQL and
    deduplicate parents (if two child chunks came from the same parent, we keep
    the parent once while preserving the best child snippet for citations!).
 

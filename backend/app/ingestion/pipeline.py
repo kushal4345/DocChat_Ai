@@ -13,7 +13,7 @@ Follow the 7 production stages every uploaded file passes through here:
                                  + Anthropic Contextual Enrichment prefix
   [6] Batch Dense Embedding   -> Vectorize `enriched_text` via EmbeddingProvider
   [7] Tri-Store Persistence   -> Write to Qdrant (dense) + BM25 (sparse) +
-                                 SQLite (parents/metadata) & invalidate cache!
+                                 Neon PostgreSQL (parents/metadata) & invalidate cache!
 ===============================================================================
 """
 
@@ -137,7 +137,7 @@ class IngestionPipeline:
             enriched_texts = [c.enriched_text for c in children]
             vectors = await self._embeddings.embed_texts(enriched_texts)
 
-            # Stage 7: Persist across all 3 stores (Qdrant + BM25 + SQLite)
+            # Stage 7: Persist across all 3 stores (Qdrant + BM25 + Neon Postgres)
             total_tokens = sum(p.token_count for p in parents)
             doc_record = DocumentRecord(
                 doc_id=doc_id,
@@ -188,7 +188,7 @@ class IngestionPipeline:
         )
 
     async def delete_document(self, doc_id: str) -> bool:
-        """Remove a document cleanly from Qdrant, BM25, and SQLite (bumping cache version)."""
+        """Remove a document cleanly from Qdrant, BM25, and Neon Postgres (bumping cache version)."""
         await self._vectors.delete_by_doc_id(doc_id)
         await self._bm25.delete_by_doc_id(doc_id)
         deleted = await self._db.delete_document(doc_id)

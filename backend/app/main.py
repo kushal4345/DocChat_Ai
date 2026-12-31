@@ -1,19 +1,21 @@
 """
 ===============================================================================
-FASTAPI APPLICATION ENTRYPOINT (Lifespan, Rate Limiting, Request Tracing, Health)
+FASTAPI APPLICATION ENTRYPOINT (Lifespan, Redis Rate Limit, Tracing, Health)
 ===============================================================================
 Production Engineering Note:
 A production AI API needs more than routes:
-1. **Clean Lifespan Management**: Opens SQLite WAL & Qdrant on startup and
-   flushes/closes them gracefully on SIGTERM so data is never corrupted.
+1. **Clean Lifespan Management**: Opens Neon PostgreSQL `asyncpg` pool, Upstash
+   Redis TLS pool, and Qdrant on startup and closes them cleanly on SIGTERM.
 2. **Request Correlation IDs (`X-Request-ID`) & Timing (`X-Process-Time-Ms`)**:
    Every HTTP request is tagged with a unique ID bound into `structlog` context
    so logs across ingestion, retrieval, and generation can be correlated!
-3. **Sliding-Window Rate Limiting**: Protects expensive LLM endpoints from
-   accidental infinite loops or abuse (`429 Too Many Requests`).
+3. **Distributed Sliding-Window Rate Limiting (Upstash Redis ZSET)**:
+   Protects expensive LLM endpoints consistently across horizontally scaled
+   FastAPI replicas (`429 Too Many Requests` + `Retry-After` header).
 4. **Kubernetes-Ready Probes**:
    - `GET /health` -> Fast liveness check
-   - `GET /ready`  -> Deep readiness check confirming SQLite & Qdrant respond
+   - `GET /ready`  -> Deep readiness check confirming Neon PostgreSQL, Upstash
+                      Redis, and Qdrant all respond cleanly!
 ===============================================================================
 """
 
@@ -21,7 +23,6 @@ from __future__ import annotations
 
 import time
 import uuid
-from collections import defaultdict, deque
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
@@ -41,31 +42,10 @@ from app.core.logging import configure_logging, get_logger
 logger = get_logger(__name__)
 
 
-class SlidingWindowRateLimiter:
-    """Lightweight in-memory per-IP sliding-window rate limiter (60s window)."""
-
-    def __init__(self, max_requests_per_minute: int) -> None:
-        self._limit = max_requests_per_minute
-        self._buckets: dict[str, deque[float]] = defaultdict(deque)
-
-    def allow(self, key: str) -> tuple[bool, int]:
-        now = time.monotonic()
-        cutoff = now - 60.0
-        bucket = self._buckets[key]
-        while bucket and bucket[0] < cutoff:
-            bucket.popleft()
-        if len(bucket) >= self._limit:
-            retry_after = max(1, int(60.0 - (now - bucket[0])))
-            return False, retry_after
-        bucket.append(now)
-        return True, 0
-
-
 def create_app(settings: Settings | None = None) -> FastAPI:
     """Factory creating a fully wired, production-ready FastAPI application."""
     cfg = settings or get_settings()
     configure_logging(log_level=cfg.log_level, app_env=cfg.app_env)
-    rate_limiter = SlidingWindowRateLimiter(cfg.rate_limit_requests_per_minute)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -75,8 +55,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         logger.info(
             "docchat_api_started",
             env=cfg.app_env,
+            db=container.database_backend,
+            cache=container.redis_store.backend_name,
             llm=f"{container.llm.provider_name}:{container.llm.model_name}",
+            fast_llm=f"{container.fast_llm.provider_name}:{container.fast_llm.model_name}",
             embeddings=f"{container.embeddings.provider_name}({container.embeddings.dimension}d)",
+            prompt_caching=cfg.enable_prompt_caching,
         )
         try:
             yield
@@ -86,19 +70,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app = FastAPI(
         title=cfg.app_name,
-        version="1.0.0",
+        version="2.0.0",
         description=(
             "Production-ready Agentic RAG & Long-Document Summarization API "
-            "featuring Hybrid Search (Dense + BM25 + RRF), Cross-Encoder Reranking, "
-            "MMR, Parent-Child Chunking, CRAG, Self-RAG, Semantic Caching, and RAGAS Eval."
+            "backed by Neon Serverless PostgreSQL, Upstash Redis (L1 Semantic + "
+            "L2 Embedding + L3 Prompt Caching + Rate Limiting), Qdrant, BM25, "
+            "FlashRank Cross-Encoder Reranking, CRAG, Self-RAG, and RAGAS Eval."
         ),
         lifespan=lifespan,
     )
 
-    # CORS for React frontend
+    # CORS for React frontend (automatically includes FRONTEND_URL)
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=cfg.cors_origins,
+        allow_origins=cfg.effective_cors_origins,
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
@@ -110,10 +95,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         structlog.contextvars.clear_contextvars()
         structlog.contextvars.bind_contextvars(request_id=req_id, path=request.url.path)
 
-        # Apply sliding-window rate limit on `/api/*` outside automated test mode
-        if cfg.app_env != "test" and request.url.path.startswith("/api/"):
+        # Distributed sliding-window rate limit via Upstash Redis on `/api/*`
+        if (
+            cfg.app_env != "test"
+            and request.url.path.startswith("/api/")
+            and hasattr(request.app.state, "container")
+        ):
             client_ip = request.client.host if request.client else "unknown"
-            allowed, retry_after = rate_limiter.allow(client_ip)
+            allowed, retry_after = (
+                await request.app.state.container.redis_store.check_rate_limit(
+                    client_ip, cfg.rate_limit_requests_per_minute
+                )
+            )
             if not allowed:
                 return JSONResponse(
                     status_code=429,
@@ -144,12 +137,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/ready", tags=["Health"])
     async def ready(request: Request) -> dict[str, object]:
-        """Deep readiness probe checking SQLite & Qdrant availability."""
+        """Deep readiness probe checking Neon PostgreSQL, Upstash Redis & Qdrant."""
         container = request.app.state.container
-        corpus_ver = await container.sqlite_store.get_corpus_version()
+        corpus_ver = await container.db_store.get_corpus_version()
+        redis_ok = await container.redis_store.ping()
         points = container.vector_store.count_points()
         return {
-            "status": "ready",
+            "status": "ready" if redis_ok else "degraded",
+            "database_backend": container.database_backend,
+            "cache_backend": container.redis_store.backend_name,
+            "redis_ok": redis_ok,
             "corpus_version": corpus_ver,
             "vector_points": points,
             "bm25_chunks": container.bm25_store.chunk_count,

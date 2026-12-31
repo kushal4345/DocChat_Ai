@@ -1,9 +1,15 @@
 # =============================================================================
-# DocChat AI — Full Production Stack (Qdrant + FastAPI Backend + React Frontend)
+# DocChat AI — Full Production Stack (Neon Postgres + Upstash Redis + Qdrant)
 # Usage:
-#   cp .env.example .env    # Add your GEMINI_API_KEY or OPENAI_API_KEY
-#   docker compose up --build
-#   Open http://localhost:3000
+#   1. Copy .env.example -> .env and fill in:
+#        DATABASE_URL (Neon Serverless PostgreSQL)
+#        REDIS_URL    (Upstash Serverless Redis)
+#        GEMINI_API_KEY / GROQ_API_KEY / OPENAI_API_KEY
+#   2. docker compose up --build
+#   3. Open http://localhost:3000
+#
+# Optional fully-local Docker DBs (if you don't want cloud Neon/Upstash):
+#   docker compose --profile local-infra up --build
 # =============================================================================
 services:
   qdrant:
@@ -13,6 +19,29 @@ services:
       - "6333:6333"
     volumes:
       - qdrant_data:/qdrant/storage
+
+  # Optional self-hosted Postgres + Redis (enable via `--profile local-infra`)
+  postgres:
+    image: postgres:17-alpine
+    profiles: ["local-infra"]
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: docchat
+      POSTGRES_PASSWORD: docchat_local_password
+      POSTGRES_DB: docchat
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+
+  redis:
+    image: redis:7-alpine
+    profiles: ["local-infra"]
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
 
   backend:
     build:
@@ -25,7 +54,7 @@ services:
       APP_ENV: production
       QDRANT_URL: http://qdrant:6333
       DATA_DIR: /app/data
-      CORS_ORIGINS: '["http://localhost:3000","http://127.0.0.1:3000"]'
+      CORS_ORIGINS: '["http://localhost:3000","http://127.0.0.1:3000","http://localhost:5173"]'
     ports:
       - "8000:8000"
     volumes:
@@ -46,3 +75,5 @@ services:
 volumes:
   qdrant_data:
   docchat_data:
+  postgres_data:
+  redis_data:

@@ -1,13 +1,14 @@
 """
 ===============================================================================
-EVALUATION, TELEMETRY, SEMANTIC CACHE & SYSTEM INFO ROUTES
+EVALUATION, TELEMETRY, REDIS CACHE & SYSTEM INFO ROUTES
 ===============================================================================
 Powers the Evaluation & Observability workspace:
 - Run RAGAS-style evaluation suite (`Recall@K`, `MRR`, `NDCG@K`, `Faithfulness`,
   `Answer Relevance`, `Context Precision`, `Citation Accuracy`)
-- Inspect live query latency, cache hit rate, faithfulness trends, and tokens
-- Flush Semantic Cache on demand
-- Inspect active LLM/Embedding provider & index counts
+- Inspect live Neon PostgreSQL query telemetry, Prompt Cache token savings,
+  Upstash Redis L1 Semantic Cache + L2 Embedding Cache hit rates
+- Flush Redis Semantic Cache on demand
+- Inspect active LLM/Fast-LLM/Embedding providers, Neon Postgres & Redis status
 ===============================================================================
 """
 
@@ -47,12 +48,22 @@ async def get_telemetry(
     limit: int = 30,
     container: ServiceContainer = Depends(get_container),  # noqa: B008
 ) -> dict[str, Any]:
-    """Return live query telemetry, latency stats, faithfulness averages, and cache stats."""
-    telemetry = await container.sqlite_store.get_telemetry_summary(limit=limit)
-    cache_stats = await container.sqlite_store.get_cache_stats()
+    """Return Neon Postgres query telemetry + Upstash Redis multi-layer cache stats."""
+    telemetry = await container.db_store.get_telemetry_summary(limit=limit)
+    corpus_version = await container.db_store.get_corpus_version()
+    redis_stats = await container.redis_store.get_stats()
     return {
         **telemetry,
-        "semantic_cache": cache_stats,
+        "semantic_cache": {
+            "corpus_version": corpus_version,
+            "active_entries": redis_stats["entries"],
+            "total_hits": redis_stats["total_hits"],
+            "backend": redis_stats["backend"],
+            "embedding_cache_hits": redis_stats["embedding_cache_hits"],
+            "embedding_cache_misses": redis_stats["embedding_cache_misses"],
+            "embedding_cache_hit_rate": redis_stats["embedding_cache_hit_rate"],
+            "prompt_cache_handles_reused": redis_stats["prompt_cache_handles_reused"],
+        },
     }
 
 
@@ -60,8 +71,8 @@ async def get_telemetry(
 async def clear_semantic_cache(
     container: ServiceContainer = Depends(get_container),  # noqa: B008
 ) -> dict[str, Any]:
-    """Clear all entries in the Semantic Cache."""
-    removed = await container.sqlite_store.clear_semantic_cache()
+    """Flush all L1 Semantic Cache buckets from Upstash Redis."""
+    removed = await container.redis_store.clear_semantic_cache()
     return {"cleared": True, "entries_removed": removed}
 
 
@@ -69,20 +80,35 @@ async def clear_semantic_cache(
 async def system_info(
     container: ServiceContainer = Depends(get_container),  # noqa: B008
 ) -> dict[str, Any]:
-    """Expose active providers, storage mode, and index statistics to the frontend."""
-    docs = await container.sqlite_store.list_documents()
-    cache_stats = await container.sqlite_store.get_cache_stats()
+    """Expose active providers, Neon Postgres, Upstash Redis, and index statistics."""
+    docs = await container.db_store.list_documents()
+    corpus_version = await container.db_store.get_corpus_version()
+    redis_stats = await container.redis_store.get_stats()
     return {
         "app_name": container.settings.app_name,
         "environment": container.settings.app_env,
         "llm_provider": container.llm.provider_name,
         "llm_model": container.llm.model_name,
+        "fast_llm_provider": container.fast_llm.provider_name,
+        "fast_llm_model": container.fast_llm.model_name,
         "embedding_provider": container.embeddings.provider_name,
         "embedding_dim": container.embeddings.dimension,
-        "vector_store_mode": "remote_qdrant" if container.settings.qdrant_url else "embedded_local_qdrant",
+        "database_backend": container.database_backend,
+        "cache_backend": container.redis_store.backend_name,
+        "prompt_caching_enabled": container.settings.enable_prompt_caching,
+        "vector_store_mode": (
+            "remote_qdrant" if container.settings.qdrant_url else "embedded_local_qdrant"
+        ),
         "documents_count": len(docs),
         "vector_points_count": container.vector_store.count_points(),
         "bm25_chunks_count": container.bm25_store.chunk_count,
-        "semantic_cache": cache_stats,
+        "semantic_cache": {
+            "corpus_version": corpus_version,
+            "active_entries": redis_stats["entries"],
+            "total_hits": redis_stats["total_hits"],
+            "backend": redis_stats["backend"],
+            "embedding_cache_hits": redis_stats["embedding_cache_hits"],
+            "embedding_cache_hit_rate": redis_stats["embedding_cache_hit_rate"],
+        },
         "default_reranker": container.settings.reranker_backend,
     }

@@ -203,7 +203,13 @@ export function ChatPanel({
                             {resp.cache_hit && (
                               <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30">
                                 <Zap className="w-3 h-3" />
-                                Semantic Cache Hit
+                                Redis Semantic Cache Hit
+                              </span>
+                            )}
+                            {(resp.cached_tokens ?? 0) > 0 && (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-violet-500/15 text-violet-300 border border-violet-500/30 font-mono">
+                                <Sparkles className="w-3 h-3" />
+                                Prompt Cache: {(resp.cached_tokens ?? 0).toLocaleString()} tok saved
                               </span>
                             )}
                             {resp.verification && (

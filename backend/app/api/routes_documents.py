@@ -6,7 +6,8 @@ Exposes HTTP endpoints to:
 - Upload PDF / DOCX / MD / HTML / TXT with selectable Chunking Strategy
 - Load built-in educational sample documents in one click
 - Inspect actual Parent & Child chunks (including Contextual Retrieval prefixes!)
-- Delete documents atomically across Qdrant, BM25, and SQLite
+- Delete documents atomically across Qdrant, BM25, and Neon PostgreSQL
+  (incrementing `corpus_version` so Upstash Redis semantic cache invalidates in O(1)!)
 ===============================================================================
 """
 
@@ -40,8 +41,8 @@ def _find_sample_docs_dir() -> Path | None:
 async def list_documents(
     container: ServiceContainer = Depends(get_container),  # noqa: B008
 ) -> list[DocumentRecord]:
-    """List all indexed documents ordered newest-first."""
-    return await container.sqlite_store.list_documents()
+    """List all indexed documents ordered newest-first from Neon PostgreSQL."""
+    return await container.db_store.list_documents()
 
 
 @router.post("/upload", response_model=IngestionResult)
@@ -52,7 +53,7 @@ async def upload_document(
     force_reindex: bool = Form(False),  # noqa: B008
     container: ServiceContainer = Depends(get_container),  # noqa: B008
 ) -> IngestionResult:
-    """Upload, parse, chunk, embed, and index a document into Qdrant + BM25 + SQLite."""
+    """Upload, parse, chunk, embed, and index a document into Qdrant + BM25 + Neon Postgres."""
     file_bytes = await file.read()
     try:
         return await container.ingestion.ingest_bytes(
@@ -103,11 +104,11 @@ async def inspect_document_chunks(
     Inspect Parent and Child chunks for a document — super helpful for learning
     how Parent-Child splitting and Contextual Retrieval prefixes look on real text!
     """
-    doc = await container.sqlite_store.get_document(doc_id)
+    doc = await container.db_store.get_document(doc_id)
     if doc is None:
         raise HTTPException(status_code=404, detail=f"Document '{doc_id}' not found.")
-    parents = await container.sqlite_store.get_document_parent_chunks(doc_id)
-    children = await container.sqlite_store.get_document_child_chunks(
+    parents = await container.db_store.get_document_parent_chunks(doc_id)
+    children = await container.db_store.get_document_child_chunks(
         doc_id, limit=min(limit, 200)
     )
     return {
@@ -122,7 +123,7 @@ async def delete_document(
     doc_id: str,
     container: ServiceContainer = Depends(get_container),  # noqa: B008
 ) -> dict[str, Any]:
-    """Delete a document from Qdrant, BM25, and SQLite (invalidating semantic cache)."""
+    """Delete a document from Qdrant, BM25, and Neon Postgres (invalidating Redis cache)."""
     deleted = await container.ingestion.delete_document(doc_id)
     if not deleted:
         raise HTTPException(status_code=404, detail=f"Document '{doc_id}' not found.")

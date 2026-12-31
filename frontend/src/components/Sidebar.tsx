@@ -96,7 +96,7 @@ export function Sidebar({
     setError(null);
     try {
       await api.deleteDocument(docId);
-      setNotice(`Deleted ${filename} from Qdrant, BM25, and SQLite.`);
+      setNotice(`Deleted ${filename} from Qdrant, BM25, and Neon PostgreSQL.`);
       await onRefresh();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Delete failed');
@@ -283,12 +283,25 @@ export function Sidebar({
 
         {/* Footer Live Index Status */}
         {systemInfo && (
-          <div className="p-3 border-t border-slate-800 bg-slate-950/70 text-[11px] text-slate-400 space-y-1">
+          <div className="p-3 border-t border-slate-800 bg-slate-950/70 text-[11px] text-slate-400 space-y-1.5">
             <div className="flex items-center justify-between">
-              <span className="inline-flex items-center gap-1.5 text-slate-300 font-medium">
-                <Database className="w-3.5 h-3.5 text-emerald-400" />
+              <span className="inline-flex items-center gap-1.5 text-slate-300 font-medium truncate">
+                <Database className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
                 {systemInfo.llm_provider} · {systemInfo.llm_model}
               </span>
+            </div>
+            <div className="flex flex-wrap gap-1 font-mono text-[10px]">
+              <span className="px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-300 border border-emerald-500/20">
+                DB: {systemInfo.database_backend ?? 'postgres'}
+              </span>
+              <span className="px-1.5 py-0.5 rounded bg-rose-500/10 text-rose-300 border border-rose-500/20">
+                Cache: {systemInfo.cache_backend ?? 'redis'}
+              </span>
+              {systemInfo.prompt_caching_enabled && (
+                <span className="px-1.5 py-0.5 rounded bg-indigo-500/10 text-indigo-300 border border-indigo-500/20">
+                  KV Cache ON
+                </span>
+              )}
             </div>
             <div className="flex justify-between font-mono text-[10px] text-slate-500">
               <span>Qdrant: {systemInfo.vector_points_count} vecs</span>
