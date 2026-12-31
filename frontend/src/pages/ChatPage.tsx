@@ -71,7 +71,7 @@ function renderInline(
                   }
             }
           >
-            {num}
+            [{num}]
           </button>
         );
       }
@@ -105,6 +105,16 @@ function renderInline(
   });
 }
 
+function parseTableRow(line: string): string[] {
+  const cleaned = line.trim().replace(/^\|/, '').replace(/\|$/, '');
+  return cleaned.split('|').map((cell) => cell.trim());
+}
+
+function isTableSeparator(line: string): boolean {
+  const trimmed = line.trim();
+  return /^\|?(\s*:?-{2,}:?\s*\|)+\s*:?-{2,}:?\s*\|?$/.test(trimmed);
+}
+
 function FormattedAnswer({
   text,
   citations,
@@ -115,42 +125,153 @@ function FormattedAnswer({
   onClickCitation: (index: number) => void;
 }) {
   const lines = text.split('\n');
+  const elements: ReactNode[] = [];
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const rawLine = lines[i];
+    const trimmed = rawLine.trim();
+
+    if (!trimmed) {
+      elements.push(<div key={`sp-${i}`} className="h-1" />);
+      continue;
+    }
+
+    // Markdown Table block: header row + separator row + 1+ body rows
+    if (trimmed.includes('|') && i + 1 < lines.length && isTableSeparator(lines[i + 1])) {
+      const headers = parseTableRow(trimmed);
+      const bodyRows: string[][] = [];
+      let j = i + 2;
+      while (j < lines.length && lines[j].trim().includes('|') && !isTableSeparator(lines[j])) {
+        bodyRows.push(parseTableRow(lines[j]));
+        j += 1;
+      }
+      elements.push(
+        <div
+          key={`tbl-${i}`}
+          className="my-3 overflow-x-auto rounded-xl"
+          style={{
+            border: '1px solid var(--border-subtle)',
+            backgroundColor: 'var(--bg-surface)',
+          }}
+        >
+          <table className="w-full text-left border-collapse text-[13.5px]">
+            <thead>
+              <tr
+                style={{
+                  backgroundColor: 'var(--bg-surface-2)',
+                  borderBottom: '1px solid var(--border-subtle)',
+                }}
+              >
+                {headers.map((h, hIdx) => (
+                  <th
+                    key={hIdx}
+                    className="px-3.5 py-2.5 font-semibold whitespace-nowrap"
+                    style={{ color: 'var(--ink-primary)' }}
+                  >
+                    {renderInline(h, citations, onClickCitation)}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {bodyRows.map((row, rIdx) => (
+                <tr
+                  key={rIdx}
+                  style={{
+                    borderBottom:
+                      rIdx < bodyRows.length - 1 ? '1px solid var(--border-subtle)' : 'none',
+                  }}
+                >
+                  {headers.map((_, cIdx) => (
+                    <td
+                      key={cIdx}
+                      className="px-3.5 py-2.5 align-top leading-relaxed"
+                      style={{ color: 'var(--ink-primary)' }}
+                    >
+                      {renderInline(row[cIdx] ?? '', citations, onClickCitation)}
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>,
+      );
+      i = j - 1;
+      continue;
+    }
+
+    if (trimmed.startsWith('### ')) {
+      elements.push(
+        <h4 key={`h4-${i}`} className="font-display text-base font-bold pt-2">
+          {renderInline(trimmed.slice(4), citations, onClickCitation)}
+        </h4>,
+      );
+      continue;
+    }
+
+    if (trimmed.startsWith('## ') || trimmed.startsWith('# ')) {
+      elements.push(
+        <h3 key={`h3-${i}`} className="font-display text-lg font-bold pt-2">
+          {renderInline(trimmed.replace(/^#{1,2}\s+/, ''), citations, onClickCitation)}
+        </h3>,
+      );
+      continue;
+    }
+
+    if (/^[-*•]\s+/.test(trimmed)) {
+      elements.push(
+        <div key={`ul-${i}`} className="flex items-start gap-2.5 pl-1">
+          <span
+            className="mt-[10px] w-1.5 h-1.5 rounded-full shrink-0"
+            style={{ backgroundColor: 'var(--accent)' }}
+          />
+          <p className="flex-1">
+            {renderInline(trimmed.replace(/^[-*•]\s+/, ''), citations, onClickCitation)}
+          </p>
+        </div>,
+      );
+      continue;
+    }
+
+    const orderedMatch = /^(\d+)\.\s+(.*)$/.exec(trimmed);
+    if (orderedMatch) {
+      elements.push(
+        <div key={`ol-${i}`} className="flex items-start gap-2.5 pl-1">
+          <span
+            className="font-mono-tech text-xs font-semibold mt-[4px] shrink-0"
+            style={{ color: 'var(--accent)' }}
+          >
+            {orderedMatch[1]}.
+          </span>
+          <p className="flex-1">{renderInline(orderedMatch[2], citations, onClickCitation)}</p>
+        </div>,
+      );
+      continue;
+    }
+
+    if (trimmed.startsWith('> ')) {
+      elements.push(
+        <blockquote
+          key={`bq-${i}`}
+          className="pl-3.5 py-1 text-[13.5px]"
+          style={{
+            borderLeft: '2.5px solid var(--accent)',
+            color: 'var(--ink-secondary)',
+          }}
+        >
+          {renderInline(trimmed.slice(2), citations, onClickCitation)}
+        </blockquote>,
+      );
+      continue;
+    }
+
+    elements.push(<p key={`p-${i}`}>{renderInline(rawLine, citations, onClickCitation)}</p>);
+  }
+
   return (
     <div className="space-y-2.5 text-[14.5px] leading-[1.72]" style={{ color: 'var(--ink-primary)' }}>
-      {lines.map((line, idx) => {
-        const trimmed = line.trim();
-        if (!trimmed) return <div key={idx} className="h-1" />;
-
-        if (trimmed.startsWith('### ')) {
-          return (
-            <h4 key={idx} className="font-display text-base font-bold pt-2">
-              {renderInline(trimmed.slice(4), citations, onClickCitation)}
-            </h4>
-          );
-        }
-        if (trimmed.startsWith('## ') || trimmed.startsWith('# ')) {
-          return (
-            <h3 key={idx} className="font-display text-lg font-bold pt-2">
-              {renderInline(trimmed.replace(/^#{1,2}\s+/, ''), citations, onClickCitation)}
-            </h3>
-          );
-        }
-        if (/^[-*•]\s+/.test(trimmed)) {
-          return (
-            <div key={idx} className="flex items-start gap-2.5 pl-1">
-              <span
-                className="mt-[10px] w-1.5 h-1.5 rounded-full shrink-0"
-                style={{ backgroundColor: 'var(--accent)' }}
-              />
-              <p className="flex-1">
-                {renderInline(trimmed.replace(/^[-*•]\s+/, ''), citations, onClickCitation)}
-              </p>
-            </div>
-          );
-        }
-
-        return <p key={idx}>{renderInline(line, citations, onClickCitation)}</p>;
-      })}
+      {elements}
     </div>
   );
 }

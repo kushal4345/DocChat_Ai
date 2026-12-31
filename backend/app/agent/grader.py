@@ -43,7 +43,9 @@ class CRAGGradeOutcome:
     relevant_count: int = 0
     ambiguous_count: int = 0
     needs_correction: bool = False
+    needs_web_supplement: bool = False
     refined_query: str | None = None
+    web_search_query: str | None = None
     prompt_tokens: int = 0
     completion_tokens: int = 0
 
@@ -59,29 +61,53 @@ class CRAGGrader:
         *,
         query: str,
         chunks: list[RetrievedChunk],
+        enable_web_search: bool = False,
     ) -> CRAGGradeOutcome:
         """
         Grade retrieved chunks as relevant / ambiguous / irrelevant.
-        Signals `needs_correction=True` if evidence quality is insufficient.
+        Signals `needs_correction=True` if local evidence is weak, AND
+        signals `needs_web_supplement=True` when `enable_web_search=True` and
+        the query also needs external/market/live web facts absent from docs!
         """
         if not chunks:
-            return CRAGGradeOutcome(needs_correction=True, refined_query=query)
+            return CRAGGradeOutcome(
+                needs_correction=True,
+                needs_web_supplement=enable_web_search,
+                refined_query=query,
+                web_search_query=query if enable_web_search else None,
+            )
 
         formatted = "\n\n".join(
             f"[CHUNK {i}] ({c.document_name} | {c.section_title} | p.{c.page_number}):\n{c.text[:450]}"
             for i, c in enumerate(chunks)
         )
+        web_supplement_instructions = (
+            "\nAlso evaluate `needs_web_supplement` (boolean): set to true if the Query asks "
+            "about external platforms, competitors, market pricing, live/current events, or "
+            "other outside facts that are NOT covered by these local document chunks (even if "
+            "some chunks cover the user's own project/document!). If true, provide a concise, "
+            "public `web_search_query` targeting ONLY the missing external info (strip internal "
+            "project names).\n"
+            if enable_web_search
+            else ""
+        )
+        web_schema_fields = (
+            ', "needs_web_supplement": false, "web_search_query": "optional clean public web search query"'
+            if enable_web_search
+            else ""
+        )
         prompt = (
             "You are a CRAG (Corrective RAG) retrieval relevance grader.\n"
             "Grade each chunk's usefulness for answering the Query as strictly one of:\n"
-            '- "relevant"   : directly contains facts needed to answer the query\n'
+            '- "relevant"   : directly contains facts needed to answer the query (including the user\'s document side of a comparison)\n'
             '- "ambiguous"  : somewhat related background context\n'
-            '- "irrelevant" : unrelated or off-topic\n\n'
+            '- "irrelevant" : unrelated or off-topic\n'
+            f"{web_supplement_instructions}\n"
             f"Query: {query}\n\n"
             f"Chunks:\n{formatted}\n\n"
             "Return JSON strictly as:\n"
             '{"grades": [{"index": 0, "grade": "relevant", "reason": "brief reason"}], '
-            '"refined_query": "optional better search query if evidence is weak"}'
+            f'"refined_query": "optional better local search query if evidence is weak"{web_schema_fields}}}'
         )
 
         data, resp = await self._llm.generate_json(
@@ -132,13 +158,21 @@ class CRAGGrader:
         )
 
         refined = str(data.get("refined_query") or "").strip() or None
+        needs_web = bool(enable_web_search and data.get("needs_web_supplement", False))
+        web_query = (
+            str(data.get("web_search_query") or "").strip() or None
+            if enable_web_search
+            else None
+        )
         return CRAGGradeOutcome(
             kept_chunks=kept,
             dropped_count=dropped,
             relevant_count=relevant_count,
             ambiguous_count=ambiguous_count,
             needs_correction=needs_correction,
+            needs_web_supplement=needs_web,
             refined_query=refined,
+            web_search_query=web_query,
             prompt_tokens=resp.prompt_tokens,
             completion_tokens=resp.completion_tokens,
         )
@@ -171,13 +205,18 @@ class SelfRAGVerifier:
             )
 
         prompt = (
-            "You are a strict Self-RAG Hallucination & Groundedness Verifier.\n"
-            "Inspect the Draft Answer against the Retrieved Sources.\n"
-            "1. Check if EVERY factual claim in Draft Answer is supported by Retrieved Sources.\n"
-            "2. List any unsupported or fabricated claims.\n"
-            "3. Score `faithfulness_score` (0.0 to 1.0) and `usefulness_score` (0.0 to 1.0).\n\n"
+            "You are a Self-RAG Hallucination & Groundedness Verifier.\n"
+            "Inspect the Draft Answer against the Retrieved Sources (which may include both "
+            "uploaded Document sources and live Web Search sources).\n"
+            "1. Check if the factual claims in Draft Answer are supported by Retrieved Sources.\n"
+            "2. Do NOT penalize transparent provenance framing (e.g., stating that something is "
+            "not in the uploaded documents and was retrieved from web search), clear comparative "
+            "synthesis across Document + Web sources, or straightforward arithmetic/currency "
+            "comparisons based on figures in the sources.\n"
+            "3. List ONLY truly fabricated or contradicted factual claims.\n"
+            "4. Score `faithfulness_score` (0.0 to 1.0) and `usefulness_score` (0.0 to 1.0).\n\n"
             f"User Query: {query}\n\n"
-            f"Retrieved Sources:\n{formatted_context[:5000]}\n\n"
+            f"Retrieved Sources:\n{formatted_context[:6500]}\n\n"
             f"Draft Answer:\n{draft_answer}\n\n"
             "Return JSON strictly as:\n"
             '{"is_grounded": true, "faithfulness_score": 0.95, "usefulness_score": 0.92, '

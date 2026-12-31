@@ -98,6 +98,7 @@ class PromptCacheManager:
         query: str,
         history: list[ConversationMessage],
         strict_regeneration_note: str | None = None,
+        source_context_note: str | None = None,
     ) -> PreparedPrompt:
         """
         Assemble a KV-cache-optimal RAG prompt and optionally bind an explicit
@@ -112,6 +113,7 @@ class PromptCacheManager:
             formatted_context=formatted_context,
             history=history,
             strict_regeneration_note=strict_regeneration_note,
+            source_context_note=source_context_note,
         )
 
         if not self._enabled:
@@ -135,6 +137,7 @@ class PromptCacheManager:
                     query=query,
                     history=history,
                     strict_regeneration_note=strict_regeneration_note,
+                    source_context_note=source_context_note,
                 )
                 return PreparedPrompt(
                     prompt=dynamic_tail,
@@ -161,6 +164,7 @@ class PromptCacheManager:
                     query=query,
                     history=history,
                     strict_regeneration_note=strict_regeneration_note,
+                    source_context_note=source_context_note,
                 )
                 return PreparedPrompt(
                     prompt=dynamic_tail,

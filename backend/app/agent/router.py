@@ -20,7 +20,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from app.models.schemas import DocumentRecord, RouteType
+from app.models.schemas import ConversationMessage, DocumentRecord, RouteType
 from app.providers.base import LLMProvider
 
 
@@ -80,6 +80,7 @@ class QueryRouter:
         documents: list[DocumentRecord],
         scoped_doc_ids: list[str] | None = None,
         enable_web_search: bool = False,
+        history: list[ConversationMessage] | None = None,
     ) -> RouteDecision:
         """Choose the best `RouteType` for the incoming query."""
         # Fast path: when no documents are indexed yet, either answer greetings
@@ -118,15 +119,24 @@ class QueryRouter:
             else ""
         )
 
+        history_block = ""
+        if history:
+            recent = history[-4:]
+            hist_lines = "\n".join(
+                f"  {m.role.upper()}: {m.content[:220]}" for m in recent
+            )
+            history_block = f"Recent Conversation Context:\n{hist_lines}\n\n"
+
         prompt = (
             "You are the Adaptive Query Router for an Agentic RAG system.\n"
             f"Indexed Documents ({len(active_docs)}): {doc_list}\n\n"
+            f"{history_block}"
             "Choose the SINGLE best route for the User Query:\n"
             '- "direct_answer": Pure greeting, thanks, or general chitchat needing NO document lookup.\n'
             '- "simple_rag": Specific factual or conceptual question answerable from retrieved passages.\n'
             '- "multi_hop_rag": Complex multi-part question requiring decomposing into sub-questions.\n'
             '- "summarize_doc": User asks to summarize a whole document or get an executive overview.\n'
-            '- "compare_docs": User asks to compare/contrast multiple documents or distinct approaches.\n'
+            '- "compare_docs": User asks to compare/contrast multiple indexed documents.\n'
             f"{web_route_option}\n"
             f"User Query: {query}\n\n"
             'Return JSON strictly as: {"route": "simple_rag", "reasoning": "one brief sentence"}'

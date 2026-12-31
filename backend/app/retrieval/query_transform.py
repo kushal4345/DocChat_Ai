@@ -169,6 +169,47 @@ class QueryTransformer:
         sb = str(data.get("step_back_query") or query).strip()
         return sb or query, resp.prompt_tokens, resp.completion_tokens
 
+    async def generate_web_search_queries(
+        self,
+        query: str,
+        *,
+        document_names: list[str] | None = None,
+    ) -> tuple[list[str], int, int]:
+        """
+        Convert a user question into 1-2 clean, high-signal PUBLIC web search
+        queries (stripping private internal document/project names so DuckDuckGo/
+        Tavily returns rich external facts like competitor pricing & benchmarks!).
+        """
+        doc_hint = (
+            f"Private user document filenames (do NOT search the web for these internal filenames "
+            f"or private project codenames unless the user specifically asks about a public entity): "
+            f"{', '.join(document_names[:6])}\n"
+            if document_names
+            else ""
+        )
+        prompt = (
+            "You are a Web Search Query Optimizer for a ChatGPT-style research assistant.\n"
+            "Given the user's question, write 1 to 2 concise, high-signal public web search "
+            "queries to fetch accurate external information (such as competitor pricing, "
+            "market alternatives, benchmarks, specifications, or recent news).\n"
+            "- Strip private/internal project names or personal document numbers from the web query "
+            "so search engines return real public pages.\n"
+            "- Keep each search query concise (4-10 words).\n"
+            f"{doc_hint}\n"
+            f"User Question: {query}\n\n"
+            'Return JSON strictly as: {"web_queries": ["focused public search query 1", "optional query 2"]}'
+        )
+        data, resp = await self._llm.generate_json(
+            prompt,
+            temperature=0.0,
+            max_tokens=200,
+            fallback={"web_queries": [query]},
+        )
+        raw = data.get("web_queries") or data.get("queries") or [query]
+        cleaned = [str(q).strip() for q in raw if isinstance(q, str) and q.strip()]
+        deduped = list(dict.fromkeys(cleaned))[:2] or [query]
+        return deduped, resp.prompt_tokens, resp.completion_tokens
+
     async def transform(
         self,
         *,

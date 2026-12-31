@@ -55,6 +55,7 @@ AI into one explicit, auditable, non-black-box state machine:
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -283,6 +284,7 @@ class AgenticRAGOrchestrator:
                     documents=documents,
                     scoped_doc_ids=config.doc_ids,
                     enable_web_search=config.enable_web_search,
+                    history=history,
                 )
             prompt_tokens += decision.prompt_tokens
             completion_tokens += decision.completion_tokens
@@ -448,19 +450,93 @@ class AgenticRAGOrchestrator:
             # -----------------------------------------------------------------
             # STEP 5: Iterative Agentic Retrieval + Reranking + CRAG (+ Web Fallback)
             # -----------------------------------------------------------------
+            # -----------------------------------------------------------------
+            # STEP 5: Iterative Agentic Retrieval + Reranking + CRAG (+ Web Fusion)
+            # -----------------------------------------------------------------
+            active_docs = (
+                [d for d in documents if d.doc_id in set(config.doc_ids)]
+                if config.doc_ids
+                else documents
+            )
+            active_doc_names = [d.filename for d in active_docs]
             selected_chunks: list[RetrievedChunk] = []
 
             if is_web_route:
-                with measure_ms() as t:
-                    selected_chunks, web_diag = await self._tools.web_search(
-                        query=transformed.standalone_query,
+                # Optimize query into clean public web search query(ies) (strip private doc names)
+                web_queries, wq_pt, wq_ct = await self._transformer.generate_web_search_queries(
+                    transformed.standalone_query,
+                    document_names=active_doc_names,
+                )
+                prompt_tokens += wq_pt
+                completion_tokens += wq_ct
+
+                if active_docs:
+                    # HYBRID DOC + WEB FUSION:
+                    # When the user has uploaded documents AND asks to search the web
+                    # (e.g., "do web search and then compare"), run BOTH local document
+                    # hybrid search AND live web search + scraping in parallel!
+                    with measure_ms() as t:
+                        local_task = self._tools.hybrid_search_and_rerank(
+                            standalone_query=transformed.standalone_query,
+                            search_queries=[transformed.standalone_query],
+                            config=config,
+                            precomputed_embeddings=precomputed_embeddings,
+                        )
+                        web_task = self._tools.web_search(queries=web_queries)
+                        (local_reranked, _, _), (web_chunks, web_diag) = await asyncio.gather(
+                            local_task, web_task
+                        )
+
+                    relevant_local: list[RetrievedChunk] = []
+                    if local_reranked:
+                        with measure_ms() as gt:
+                            local_grade = await self._crag.grade_chunks(
+                                query=transformed.standalone_query,
+                                chunks=local_reranked,
+                                enable_web_search=False,
+                            )
+                        prompt_tokens += local_grade.prompt_tokens
+                        completion_tokens += local_grade.completion_tokens
+                        relevant_local = [
+                            c for c in local_grade.kept_chunks if c.crag_grade == "relevant"
+                        ][:3]
+                        await record_step(
+                            "crag",
+                            "Hybrid Doc Relevance Check",
+                            (
+                                f"Checked {len(local_reranked)} local passage(s) alongside web search -> "
+                                f"kept {len(relevant_local)} relevant document passage(s)."
+                            ),
+                            gt.duration_ms,
+                            {
+                                "relevant": len(relevant_local),
+                                "dropped": len(local_reranked) - len(relevant_local),
+                            },
+                        )
+
+                    selected_chunks = self._interleave_doc_and_web(relevant_local, web_chunks)
+                    blend_mode = (
+                        "hybrid_doc_and_web"
+                        if (relevant_local and web_chunks)
+                        else ("web_outside_docs" if web_chunks else "local_only")
                     )
+                else:
+                    with measure_ms() as t:
+                        web_chunks, web_diag = await self._tools.web_search(queries=web_queries)
+                    selected_chunks = web_chunks
+                    blend_mode = "web_only_no_docs"
+
                 await record_step(
                     "web_search",
                     f"Live Web Search ({web_diag['backend']})",
                     (
-                        f"Queried {web_diag['backend']} for '{transformed.standalone_query}' -> "
-                        f"retrieved {web_diag['result_count']} sanitized web source(s)"
+                        f"Queried {web_diag['backend']} for '{web_diag['query']}' -> "
+                        f"retrieved {web_diag['result_count']} web source(s)"
+                        + (
+                            f" ({web_diag['scraped_count']} full page(s) scraped)"
+                            if web_diag.get("scraped_count")
+                            else ""
+                        )
                         + (" [Redis Cache HIT]" if web_diag.get("cache_hit") else "")
                         + (
                             f" ({web_diag['neutralized_count']} injection attempt(s) scrubbed)"
@@ -469,14 +545,9 @@ class AgenticRAGOrchestrator:
                         )
                     ),
                     t.duration_ms,
-                    {**web_diag, "trigger": "explicit_web_route"},
+                    {**web_diag, "blend_mode": blend_mode, "trigger": "explicit_web_route"},
                 )
             elif decision.route == RouteType.COMPARE_DOCS:
-                active_docs = (
-                    [d for d in documents if d.doc_id in set(config.doc_ids)]
-                    if config.doc_ids
-                    else documents
-                )
                 with measure_ms() as t:
                     selected_chunks, cmp_diag = await self._tools.compare_documents_retrieval(
                         query=transformed.standalone_query,
@@ -490,6 +561,47 @@ class AgenticRAGOrchestrator:
                     t.duration_ms,
                     cmp_diag,
                 )
+                # If web search is enabled, check whether the comparison also references external platforms
+                if config.enable_web_search and config.enable_crag:
+                    with measure_ms() as gt:
+                        cmp_crag = await self._crag.grade_chunks(
+                            query=transformed.standalone_query,
+                            chunks=selected_chunks,
+                            enable_web_search=True,
+                        )
+                    prompt_tokens += cmp_crag.prompt_tokens
+                    completion_tokens += cmp_crag.completion_tokens
+                    if cmp_crag.needs_web_supplement or cmp_crag.needs_correction:
+                        if cmp_crag.web_search_query:
+                            w_queries = [cmp_crag.web_search_query]
+                        else:
+                            w_queries, wpt, wct = await self._transformer.generate_web_search_queries(
+                                transformed.standalone_query,
+                                document_names=active_doc_names,
+                            )
+                            prompt_tokens += wpt
+                            completion_tokens += wct
+                        with measure_ms() as wt:
+                            web_chunks, web_diag = await self._tools.web_search(queries=w_queries)
+                        if web_chunks:
+                            kept_docs = [
+                                c for c in cmp_crag.kept_chunks if c.crag_grade == "relevant"
+                            ][:3] or selected_chunks[:2]
+                            selected_chunks = self._interleave_doc_and_web(kept_docs, web_chunks)
+                        await record_step(
+                            "web_search",
+                            f"CRAG Web Supplement ({web_diag['backend']})",
+                            (
+                                f"Supplemented comparison with {web_diag['result_count']} web source(s)"
+                                + (
+                                    f" ({web_diag['scraped_count']} page(s) scraped)"
+                                    if web_diag.get("scraped_count")
+                                    else ""
+                                )
+                            ),
+                            wt.duration_ms,
+                            {**web_diag, "blend_mode": "hybrid_doc_and_web", "trigger": "crag_supplement"},
+                        )
             else:
                 active_queries = list(transformed.search_queries)
                 active_hyde = transformed.hyde_passage
@@ -525,11 +637,12 @@ class AgenticRAGOrchestrator:
                     if not config.enable_crag:
                         break
 
-                    # 5b. CRAG (Corrective RAG) Relevance Grading
+                    # 5b. CRAG (Corrective RAG) Relevance Grading + External Gap Detection
                     with measure_ms() as t:
                         crag = await self._crag.grade_chunks(
                             query=transformed.standalone_query,
                             chunks=reranked,
+                            enable_web_search=config.enable_web_search,
                         )
                     last_crag = crag
                     prompt_tokens += crag.prompt_tokens
@@ -537,8 +650,12 @@ class AgenticRAGOrchestrator:
 
                     if crag.needs_correction and iteration < max_iters:
                         crag_status = "Weak evidence — self-correcting query!"
-                    elif crag.needs_correction and config.enable_web_search:
-                        crag_status = "Weak local evidence — escalating to CRAG Web Search fallback!"
+                    elif (crag.needs_correction or crag.needs_web_supplement) and config.enable_web_search:
+                        crag_status = (
+                            "External/web context needed — escalating to CRAG Web Search!"
+                            if crag.needs_web_supplement and not crag.needs_correction
+                            else "Weak local evidence — escalating to CRAG Web Search fallback!"
+                        )
                     else:
                         crag_status = "Evidence accepted."
 
@@ -555,6 +672,7 @@ class AgenticRAGOrchestrator:
                             "ambiguous": crag.ambiguous_count,
                             "dropped": crag.dropped_count,
                             "needs_correction": crag.needs_correction,
+                            "needs_web_supplement": crag.needs_web_supplement,
                         },
                     )
 
@@ -576,22 +694,37 @@ class AgenticRAGOrchestrator:
                     active_queries = list(dict.fromkeys(next_queries))
                     active_hyde = None
 
-                # 5c. Textbook CRAG Web Search Fallback (Yan et al., 2024):
-                # Only triggers when opt-in `enable_web_search=True` AND local
-                # corpus retrieval yielded 0 hits or remained weak after CRAG!
+                # 5c. Textbook CRAG Web Search Fallback & Hybrid Supplement (Yan et al., 2024):
+                # Triggers when `enable_web_search=True` AND either:
+                #   (a) local retrieval yielded 0 hits or remained weak (`needs_correction`), OR
+                #   (b) local docs cover only part of the question and external/market web
+                #       knowledge is required (`needs_web_supplement`)!
                 needs_web_fallback = config.enable_web_search and (
                     not selected_chunks
-                    or (last_crag is not None and last_crag.needs_correction)
+                    or (
+                        last_crag is not None
+                        and (last_crag.needs_correction or last_crag.needs_web_supplement)
+                    )
                 )
                 if needs_web_fallback:
-                    fallback_query = (
-                        last_crag.refined_query
-                        if (last_crag is not None and last_crag.refined_query)
-                        else transformed.standalone_query
-                    )
+                    if last_crag is not None and last_crag.web_search_query:
+                        web_queries = [last_crag.web_search_query]
+                    else:
+                        base_web_q = (
+                            last_crag.refined_query
+                            if (last_crag is not None and last_crag.refined_query)
+                            else transformed.standalone_query
+                        )
+                        web_queries, wpt, wct = await self._transformer.generate_web_search_queries(
+                            base_web_q,
+                            document_names=active_doc_names,
+                        )
+                        prompt_tokens += wpt
+                        completion_tokens += wct
+
                     with measure_ms() as t:
                         web_chunks, web_diag = await self._tools.web_search(
-                            query=fallback_query,
+                            queries=web_queries,
                         )
 
                     if web_chunks:
@@ -604,9 +737,16 @@ class AgenticRAGOrchestrator:
                             selected_chunks = web_chunks
                             blend_mode = "replaced_irrelevant_docs"
                         elif last_crag is not None and last_crag.kept_chunks:
-                            # CRAG "Ambiguous" state: blend top local docs + live web
-                            selected_chunks = [*last_crag.kept_chunks[:2], *web_chunks]
-                            blend_mode = "blended_docs_and_web"
+                            # CRAG "Ambiguous" or "Hybrid Supplement" state: interleave local docs + live web!
+                            kept_local = [
+                                c for c in last_crag.kept_chunks if c.crag_grade == "relevant"
+                            ][:3] or last_crag.kept_chunks[:2]
+                            selected_chunks = self._interleave_doc_and_web(kept_local, web_chunks)
+                            blend_mode = (
+                                "hybrid_doc_and_web"
+                                if last_crag.needs_web_supplement
+                                else "blended_docs_and_web"
+                            )
                         else:
                             selected_chunks = web_chunks
                             blend_mode = "web_only_fallback"
@@ -617,8 +757,13 @@ class AgenticRAGOrchestrator:
                         "web_search",
                         f"CRAG Web Search Fallback ({web_diag['backend']})",
                         (
-                            f"Local corpus lacked strong evidence -> queried {web_diag['backend']} "
-                            f"for '{fallback_query}' and fetched {web_diag['result_count']} web source(s)"
+                            f"Queried {web_diag['backend']} for '{web_diag['query']}' -> "
+                            f"fetched {web_diag['result_count']} web source(s)"
+                            + (
+                                f" ({web_diag['scraped_count']} page(s) scraped)"
+                                if web_diag.get("scraped_count")
+                                else ""
+                            )
                             + (" [Redis Cache HIT]" if web_diag.get("cache_hit") else "")
                             + (
                                 f" ({web_diag['neutralized_count']} injection attempt(s) scrubbed)"
@@ -696,12 +841,31 @@ class AgenticRAGOrchestrator:
             # -----------------------------------------------------------------
             # STEP 7: Prompt-Cached Grounded Generation with `[1]`, `[2]` Citations
             # -----------------------------------------------------------------
+            has_doc_sources = any(c.source_type != "web" for c in final_chunks)
+            has_web_sources = any(c.source_type == "web" for c in final_chunks)
+            source_context_note: str | None = None
+            if has_doc_sources and has_web_sources:
+                source_context_note = (
+                    "BOTH uploaded Document sources and live Web Search sources are provided above. "
+                    "Combine them seamlessly: cite Document [N] for the user's document/project "
+                    "details and Web [M] for external market/platform details. Include a clean "
+                    "Markdown comparison table when comparing prices, plans, or features."
+                )
+            elif has_web_sources and not has_doc_sources and active_docs:
+                source_context_note = (
+                    "This question goes outside what is covered in the user's uploaded documents "
+                    "(no matching document passages were found), so live Web Search was used instead. "
+                    "Open clearly by noting that this isn't available in their uploaded documents "
+                    "and that the answer below comes from web search, then give a thorough cited answer."
+                )
+
             prepared: PreparedPrompt = await self._prompt_cache.prepare_rag_call(
                 llm=self._llm,
                 system_prompt=GROUNDED_RAG_SYSTEM_PROMPT,
                 formatted_context=formatted_context,
                 query=transformed.standalone_query,
                 history=history,
+                source_context_note=source_context_note,
             )
             with measure_ms() as t:
                 draft_answer, pt, ct, ctok = await self._generate_prepared(
@@ -709,6 +873,7 @@ class AgenticRAGOrchestrator:
                     fallback_context=formatted_context,
                     query=transformed.standalone_query,
                     history=history,
+                    source_context_note=source_context_note,
                     on_token=on_token if not config.enable_self_rag else None,
                 )
                 prompt_tokens += pt
@@ -767,6 +932,7 @@ class AgenticRAGOrchestrator:
                         query=transformed.standalone_query,
                         history=history,
                         strict_regeneration_note=regen_note,
+                        source_context_note=source_context_note,
                     )
                     regen_answer, rpt, rct, rctok = await self._generate_prepared(
                         prepared=regen_prepared,
@@ -774,6 +940,7 @@ class AgenticRAGOrchestrator:
                         query=transformed.standalone_query,
                         history=history,
                         strict_regeneration_note=regen_note,
+                        source_context_note=source_context_note,
                         temperature=0.0,
                         on_token=None,
                     )
@@ -853,6 +1020,28 @@ class AgenticRAGOrchestrator:
             query_embedding=query_embedding,
         )
 
+    @staticmethod
+    def _interleave_doc_and_web(
+        doc_chunks: list[RetrievedChunk],
+        web_chunks: list[RetrievedChunk],
+    ) -> list[RetrievedChunk]:
+        """
+        Interleave relevant document passages and scraped web passages so token
+        budgeting ALWAYS preserves BOTH sides of a Document-vs-Web comparison!
+        """
+        if not doc_chunks:
+            return list(web_chunks)
+        if not web_chunks:
+            return list(doc_chunks)
+        merged: list[RetrievedChunk] = []
+        max_len = max(len(doc_chunks), len(web_chunks))
+        for i in range(max_len):
+            if i < len(doc_chunks):
+                merged.append(doc_chunks[i])
+            if i < len(web_chunks):
+                merged.append(web_chunks[i])
+        return merged
+
     async def _generate_prepared(
         self,
         *,
@@ -861,6 +1050,7 @@ class AgenticRAGOrchestrator:
         query: str,
         history: list,
         strict_regeneration_note: str | None = None,
+        source_context_note: str | None = None,
         temperature: float | None = None,
         on_token: TokenCallback | None = None,
     ) -> tuple[str, int, int, int]:
@@ -896,6 +1086,7 @@ class AgenticRAGOrchestrator:
                 formatted_context=fallback_context,
                 history=history,
                 strict_regeneration_note=strict_regeneration_note,
+                source_context_note=source_context_note,
             )
             return await self._generate_with_optional_stream(
                 prompt=full_prompt,

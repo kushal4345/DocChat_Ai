@@ -151,8 +151,11 @@ class Settings(BaseSettings):
     enable_crag: bool = True
     enable_self_rag: bool = True
     enable_web_search: bool = False
+    enable_web_scraping: bool = True
     tavily_api_key: str | None = None
     web_search_max_results: int = Field(default=5, ge=1, le=10)
+    web_scrape_top_n: int = Field(default=3, ge=0, le=6)
+    web_scrape_timeout_seconds: float = Field(default=4.5, ge=1.0, le=15.0)
     web_search_cache_ttl_seconds: int = Field(default=900, ge=60, le=86400)
     max_agent_iterations: int = Field(default=3, ge=1, le=6)
     max_context_tokens: int = Field(default=6000, ge=500, le=64000)

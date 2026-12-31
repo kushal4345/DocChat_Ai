@@ -98,17 +98,29 @@ class MockLLMProvider(LLMProvider):
                 reason = "Factual question answerable from indexed documents."
             return json.dumps({"route": route, "reasoning": reason})
 
-        # 2. Query Rewriter / Multi-Query / Decomposition / Step-Back JSON
+        # 2. Query Rewriter / Multi-Query / Decomposition / Step-Back / Web Query JSON
         if json_mode and any(
             marker in lower
-            for marker in ('"rewritten_query":', '"sub_queries":', '"queries":', '"step_back_query":')
+            for marker in (
+                '"rewritten_query":',
+                '"sub_queries":',
+                '"queries":',
+                '"step_back_query":',
+                '"web_queries":',
+            )
         ):
             matches = re.findall(r"(?:query|question):\s*(.+)", prompt, flags=re.IGNORECASE)
             base_q = matches[-1].strip() if matches else "document overview"
+            # Preserve prior conversation topic when rewriting follow-ups like "do web search and then compare"
+            if '"rewritten_query":' in lower and "conversation history:" in lower and len(base_q.split()) <= 8:
+                hist_user = re.findall(r"^user:\s*(.+)$", prompt, flags=re.IGNORECASE | re.MULTILINE)
+                if hist_user:
+                    base_q = f"{base_q} ({hist_user[-1].strip()})"
             return json.dumps(
                 {
                     "rewritten_query": base_q,
                     "step_back_query": f"Foundational principles of {base_q}",
+                    "web_queries": [base_q],
                     "sub_queries": [
                         base_q,
                         f"{base_q} architecture and implementation details",
@@ -124,7 +136,8 @@ class MockLLMProvider(LLMProvider):
         # 3. CRAG Chunk Relevance Grader JSON
         if json_mode and '"grades":' in lower and '"refined_query":' in lower:
             q_match = re.search(r"^query:\s*(.+)$", prompt, flags=re.IGNORECASE | re.MULTILINE)
-            q_tokens = set(re.findall(r"[a-z0-9]{3,}", (q_match.group(1) if q_match else "").lower()))
+            q_text = (q_match.group(1) if q_match else "").lower()
+            q_tokens = set(re.findall(r"[a-z0-9]{3,}", q_text))
             chunks = re.findall(r"\[CHUNK (\d+)\](.*?)(?=\[CHUNK \d+\]|$)", prompt, flags=re.DOTALL)
             grades = []
             for idx_str, chunk_body in chunks:
@@ -137,7 +150,29 @@ class MockLLMProvider(LLMProvider):
                 else:
                     grade = "irrelevant"
                 grades.append({"index": int(idx_str), "grade": grade, "reason": f"overlap={overlap:.2f}"})
-            return json.dumps({"grades": grades})
+            needs_web_sup = False
+            web_q = ""
+            if '"needs_web_supplement":' in lower:
+                external_markers = (
+                    "existing platform",
+                    "existing interviewer",
+                    "competitor",
+                    "market",
+                    "industry average",
+                    "compare with",
+                    "compare against",
+                    "other platform",
+                )
+                if any(m in q_text for m in external_markers):
+                    needs_web_sup = True
+                    web_q = q_text[:120]
+            return json.dumps(
+                {
+                    "grades": grades,
+                    "needs_web_supplement": needs_web_sup,
+                    "web_search_query": web_q,
+                }
+            )
 
         # 4. Self-RAG Faithfulness & Usefulness Verifier JSON
         if json_mode and '"faithfulness_score":' in lower and '"is_grounded":' in lower:

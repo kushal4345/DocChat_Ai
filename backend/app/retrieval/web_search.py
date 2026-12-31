@@ -1,34 +1,39 @@
 """
 ===============================================================================
-CRAG WEB SEARCH SERVICE (DuckDuckGo + Optional Tavily + Redis Cache + Guardrails)
+CRAG WEB SEARCH & LIVE PAGE SCRAPING SERVICE
+(DuckDuckGo + Optional Tavily + Parallel HTML Scraping + Redis Cache + Guardrails)
 ===============================================================================
 RAG Learning Note:
 Why does **Corrective RAG (CRAG — Yan et al., 2024)** pair local vector/BM25
-search with an opt-in **Web Search** fallback?
+search with an opt-in **Web Search** + **Web Page Scraping** pipeline?
 
 Even the best hybrid retriever fails when the user's question asks about facts
-that simply DO NOT exist in your uploaded PDFs (e.g., today's news, a newer
-framework release, or an external industry benchmark). Static RAG either:
-  1. Hallucinates an answer from stale pretraining memory, OR
-  2. Returns "I couldn't find that in your documents" and leaves the user stuck.
+that simply DO NOT exist in your uploaded PDFs — OR asks to **compare** facts
+inside an uploaded document against live external platforms, market pricing,
+or recent benchmarks.
 
-With **Opt-In CRAG Web Search**, DocChat AI adds two complementary capabilities
-while staying **privacy-first (`enable_web_search=False` by default)**:
-  1. **Explicit `web_search` Route**: When enabled and the user asks about live
-     events or has no relevant documents loaded, the Adaptive Router dispatches
-     directly to live web search.
-  2. **CRAG Knowledge Fallback**: When local document retrieval returns 0 hits
-     or the CRAG Grader flags all local chunks as weak/irrelevant, DocChat AI
-     automatically supplements context with fresh web passages!
+And raw search-engine snippets alone (~150-300 chars) are often too shallow
+for real comparisons (e.g., pricing tiers, plan limits, feature matrices).
+That's why modern search-augmented assistants (ChatGPT Search, Perplexity):
+  1. Run fast web search (DuckDuckGo zero-key or Tavily AI Search),
+  2. **Scrape & extract clean text** from the top result pages concurrently
+     (stripping `<script>`, `<style>`, `<nav>`, `<footer>` while preserving
+     tables & pricing lines!),
+  3. Cache the enriched, scrubbed pages in **Upstash Redis** (Layer-5, 15m TTL),
+  4. Feed both **Document `[SOURCE N]`** and **Web `[SOURCE M]`** passages into
+     a unified grounded synthesis prompt!
 
 Production Safeguards Built In:
 - **Zero-Key Default (`ddgs` DuckDuckGo)** + 1-env-var upgrade to **Tavily AI
   Search (`TAVILY_API_KEY`)** + deterministic **Mock** backend in `app_env="test"`.
-- **Upstash Redis Layer-5 Caching** (`docchat:web:{sha256}`, 15-min TTL) avoids
-  rate limits and cuts repeat web lookup latency from ~900ms to ~15ms.
-- **Indirect Prompt-Injection Defense**: Every fetched web title and snippet is
-  scrubbed through `scan_prompt_injection(..., neutralize=True)` BEFORE hitting
-  the LLM context window, and URLs are restricted strictly to `http://`/`https://`.
+- **SSRF Protection**: Blocks non-HTTP(S) schemes, `localhost`, `.local`/`.internal`
+  hostnames, and private/loopback/link-local/reserved IP literals (including
+  cloud metadata `169.254.169.254`) before issuing any outbound HTTP scrape.
+- **Strict Resource Caps**: 4.5s per-page timeout, 400 KB max body read, safe
+  redirect checking, graceful fallback to search snippet on 403/JS-only pages.
+- **Indirect Prompt-Injection Defense**: Every fetched web title, snippet, and
+  scraped page excerpt is scrubbed through `scan_prompt_injection(..., neutralize=True)`
+  BEFORE entering the LLM context window or Redis cache.
 ===============================================================================
 """
 
@@ -36,11 +41,15 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import ipaddress
+import re
+import socket
 from collections.abc import Awaitable, Callable
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 import httpx
+from bs4 import BeautifulSoup
 
 from app.core.config import Settings
 from app.core.logging import get_logger
@@ -51,6 +60,20 @@ from app.storage.redis_store import RedisCacheStore
 logger = get_logger(__name__)
 
 RawWebFetcher = Callable[[str, int], Awaitable[list[dict[str, Any]]]]
+RawPageFetcher = Callable[[str], Awaitable[str | None]]
+
+_MAX_SCRAPE_BYTES = 400_000
+_MAX_SCRAPED_CHARS = 2400
+_WORD_RE = re.compile(r"[a-z0-9]{3,}")
+_BLOCKED_HOST_SUFFIXES = (".local", ".internal", ".localhost", ".lan", ".home")
+_SCRAPE_HEADERS = {
+    "User-Agent": (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+        "(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+    ),
+    "Accept": "text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.5",
+    "Accept-Language": "en-US,en;q=0.9",
+}
 
 
 def _is_safe_http_url(url: str) -> bool:
@@ -62,6 +85,61 @@ def _is_safe_http_url(url: str) -> bool:
         return False
 
 
+def _is_public_ip(ip_str: str) -> bool:
+    """Return True strictly for globally routable public IP addresses (SSRF guard)."""
+    try:
+        addr = ipaddress.ip_address(ip_str)
+        return not (
+            addr.is_private
+            or addr.is_loopback
+            or addr.is_link_local
+            or addr.is_multicast
+            or addr.is_reserved
+            or addr.is_unspecified
+        )
+    except ValueError:
+        return False
+
+
+def is_ssrf_safe_url(url: str, *, resolve_dns: bool = True) -> bool:
+    """
+    Verify a URL is safe to fetch server-side (blocks SSRF to localhost,
+    RFC1918 LAN ranges, IPv6 ULA/loopback, and AWS/GCP 169.254.169.254 metadata).
+    """
+    if not _is_safe_http_url(url):
+        return False
+    parsed = urlparse(url.strip())
+    hostname = (parsed.hostname or "").strip().lower()
+    if not hostname:
+        return False
+    if hostname in ("localhost", "ip6-localhost", "metadata.google.internal"):
+        return False
+    if any(hostname.endswith(sfx) for sfx in _BLOCKED_HOST_SUFFIXES):
+        return False
+
+    # Direct IP literal check
+    try:
+        ipaddress.ip_address(hostname)
+        return _is_public_ip(hostname)
+    except ValueError:
+        pass
+
+    if not resolve_dns:
+        return True
+
+    try:
+        infos = socket.getaddrinfo(hostname, parsed.port or (443 if parsed.scheme == "https" else 80))
+        if not infos:
+            return False
+        for info in infos:
+            ip_str = info[4][0]
+            if not _is_public_ip(ip_str):
+                return False
+        return True
+    except Exception:
+        return False
+
+
 def _extract_domain(url: str) -> str:
     """Extract clean display hostname (e.g. `docs.python.org`) from a URL."""
     try:
@@ -69,6 +147,122 @@ def _extract_domain(url: str) -> str:
         return host[4:] if host.startswith("www.") else (host or "web")
     except Exception:
         return "web"
+
+
+def extract_clean_page_text(
+    html_or_text: str,
+    *,
+    query: str = "",
+    max_chars: int = _MAX_SCRAPED_CHARS,
+) -> str:
+    """
+    Extract clean, query-focused readable text from an HTML page:
+    - Strips navigation, footers, scripts, styles, forms, and SVG boilerplate
+    - Preserves pricing/feature table rows cleanly (`col1 | col2 | col3`)
+    - Prioritizes the lead summary + paragraphs with highest query/numeric density
+    """
+    if not html_or_text or not html_or_text.strip():
+        return ""
+
+    raw = html_or_text.strip()
+    if "<" not in raw or ">" not in raw:
+        return " ".join(raw.split())[:max_chars]
+
+    soup = BeautifulSoup(raw, "html.parser")
+    for tag in soup(
+        [
+            "script",
+            "style",
+            "noscript",
+            "svg",
+            "iframe",
+            "canvas",
+            "form",
+            "nav",
+            "footer",
+            "aside",
+            "button",
+        ]
+    ):
+        tag.decompose()
+
+    # Format HTML tables into readable pipe-delimited lines so pricing tables stay intact!
+    for table in soup.find_all("table"):
+        rows_text: list[str] = []
+        for tr in table.find_all("tr")[:25]:
+            cells = [" ".join(c.get_text(" ", strip=True).split()) for c in tr.find_all(["th", "td"])]
+            cells = [c for c in cells if c]
+            if cells:
+                rows_text.append(" | ".join(cells))
+        if rows_text:
+            table.replace_with(soup.new_string("\n" + "\n".join(rows_text) + "\n"))
+
+    root = soup.find("main") or soup.find("article") or soup.body or soup
+    raw_lines = [
+        " ".join(line.split())
+        for line in root.get_text(separator="\n").splitlines()
+    ]
+    # Deduplicate repetitive nav/cookie lines while preserving order
+    blocks: list[str] = []
+    seen_lower: set[str] = set()
+    for line in raw_lines:
+        if len(line) < 25:
+            continue
+        low = line.lower()
+        if any(
+            noise in low
+            for noise in (
+                "accept all cookies",
+                "cookie preferences",
+                "privacy policy",
+                "all rights reserved",
+                "subscribe to our newsletter",
+                "enable javascript",
+            )
+        ):
+            continue
+        if low in seen_lower:
+            continue
+        seen_lower.add(low)
+        blocks.append(line)
+
+    if not blocks:
+        flat = " ".join(root.get_text(" ", strip=True).split())
+        return flat[:max_chars]
+
+    # If the whole clean page fits comfortably, keep it in reading order!
+    joined = "\n".join(blocks)
+    if len(joined) <= max_chars:
+        return joined
+
+    # Otherwise keep lead context + top query-relevant / data-rich blocks (pricing, specs)
+    q_words = set(_WORD_RE.findall(query.lower()))
+    scored: list[tuple[int, float, str]] = []
+    for idx, blk in enumerate(blocks):
+        b_words = set(_WORD_RE.findall(blk.lower()))
+        overlap = len(q_words & b_words) / max(1, len(q_words)) if q_words else 0.0
+        # Slight bonus for currency/pricing/numeric lines & table rows
+        has_numbers = bool(re.search(r"[\$€£₹]\s*\d|\d+\s*(?:/mo|per month|%|users|credits)", blk, re.I))
+        has_table = " | " in blk
+        lead_bonus = 0.25 if idx < 3 else 0.0
+        score = overlap + (0.22 if has_numbers else 0.0) + (0.15 if has_table else 0.0) + lead_bonus
+        scored.append((idx, score, blk))
+
+    scored.sort(key=lambda item: item[1], reverse=True)
+    chosen: list[tuple[int, str]] = []
+    total_len = 0
+    for idx, _, blk in scored:
+        if total_len + len(blk) + 1 > max_chars:
+            if not chosen:
+                chosen.append((idx, blk[:max_chars]))
+            continue
+        chosen.append((idx, blk))
+        total_len += len(blk) + 1
+        if total_len >= max_chars - 80:
+            break
+
+    chosen.sort(key=lambda item: item[0])
+    return "\n".join(blk for _, blk in chosen)
 
 
 def sanitize_web_result(raw: dict[str, Any], rank: int) -> dict[str, Any] | None:
@@ -84,12 +278,22 @@ def sanitize_web_result(raw: dict[str, Any], rank: int) -> dict[str, Any] | None
     raw_snippet = " ".join(
         str(raw.get("content") or raw.get("body") or raw.get("snippet") or "").split()
     )
-    if not raw_snippet and not raw_title:
+    raw_full = str(raw.get("full_text") or "").strip()
+    if not raw_snippet and not raw_title and not raw_full:
         return None
 
     title_scan = scan_prompt_injection(raw_title or _extract_domain(raw_url), neutralize=True)
     snippet_scan = scan_prompt_injection(raw_snippet or raw_title, neutralize=True)
-    neutralized = (not title_scan.is_safe) or (not snippet_scan.is_safe)
+    full_scan = (
+        scan_prompt_injection(raw_full, neutralize=True)
+        if raw_full
+        else None
+    )
+    neutralized = (
+        (not title_scan.is_safe)
+        or (not snippet_scan.is_safe)
+        or (full_scan is not None and not full_scan.is_safe)
+    )
 
     raw_score = raw.get("score")
     if isinstance(raw_score, (int, float)) and 0.0 < float(raw_score) <= 1.0:
@@ -98,23 +302,34 @@ def sanitize_web_result(raw: dict[str, Any], rank: int) -> dict[str, Any] | None
         # Smooth rank-decay score in [0.62, 0.92] so web chunks cleanly pass min_relevance_score
         score = max(0.55, 0.92 - (rank * 0.06))
 
+    snippet_clean = snippet_scan.sanitized_text[:900]
+    context_clean = (
+        full_scan.sanitized_text[:_MAX_SCRAPED_CHARS]
+        if full_scan and len(full_scan.sanitized_text) > len(snippet_clean)
+        else snippet_clean
+    )
+
     return {
         "title": title_scan.sanitized_text[:180],
         "url": raw_url,
         "domain": _extract_domain(raw_url),
-        "snippet": snippet_scan.sanitized_text[:900],
+        "snippet": snippet_clean,
+        "full_text": context_clean,
+        "scraped": bool(raw.get("scraped")),
         "score": round(score, 4),
         "injection_neutralized": neutralized,
     }
 
 
 def _to_retrieved_chunk(item: dict[str, Any], rank: int) -> RetrievedChunk:
-    """Convert a sanitized web search hit into a unified `RetrievedChunk`."""
+    """Convert a sanitized (and optionally scraped) web hit into a unified `RetrievedChunk`."""
     url = str(item["url"])
     digest = hashlib.sha256(f"{url}:{rank}".encode()).hexdigest()[:12]
     chunk_id = f"web_{digest}"
     snippet = str(item["snippet"])
+    full_text = str(item.get("full_text") or snippet)
     score = float(item.get("score", max(0.55, 0.92 - rank * 0.06)))
+    methods = ["web_search", "web_scrape"] if item.get("scraped") else ["web_search"]
 
     return RetrievedChunk(
         chunk_id=chunk_id,
@@ -124,10 +339,10 @@ def _to_retrieved_chunk(item: dict[str, Any], rank: int) -> RetrievedChunk:
         page_number=0,
         section_title=str(item.get("title") or "Web Result"),
         text=snippet,
-        context_text=snippet,
+        context_text=full_text,
         rrf_score=score,
         final_score=score,
-        retrieval_methods=["web_search"],
+        retrieval_methods=methods,
         crag_grade="relevant",
         source_type="web",
         source_url=url,
@@ -136,7 +351,8 @@ def _to_retrieved_chunk(item: dict[str, Any], rank: int) -> RetrievedChunk:
 
 class WebSearchService:
     """
-    Opt-in live web search client for CRAG fallback & explicit web search routing.
+    Opt-in live web search + parallel page scraping client for CRAG fallback,
+    hybrid Document+Web comparison, and explicit web search routing.
 
     Backend priority:
     1. `custom`     : Explicit async `fetcher` callback (unit tests / custom enterprise search)
@@ -152,11 +368,13 @@ class WebSearchService:
         redis_store: RedisCacheStore,
         force_mock: bool = False,
         fetcher: RawWebFetcher | None = None,
+        page_fetcher: RawPageFetcher | None = None,
     ) -> None:
         self._settings = settings
         self._redis = redis_store
         self._force_mock = force_mock
         self._custom_fetcher = fetcher
+        self._custom_page_fetcher = page_fetcher
 
     @property
     def backend_name(self) -> str:
@@ -173,25 +391,35 @@ class WebSearchService:
         query: str,
         *,
         max_results: int | None = None,
+        scrape_pages: bool | None = None,
     ) -> tuple[list[RetrievedChunk], dict[str, Any]]:
         """
-        Execute a cached, prompt-injection-sanitized web search and return
-        `(web_chunks, diagnostics)`. Fails open to `([], diag)` on network errors
-        so web outages never crash chat!
+        Execute a cached, prompt-injection-sanitized web search — optionally
+        enriching the top result URLs by scraping full page text in parallel.
+        Fails open to `([], diag)` on network errors so web outages never crash chat!
         """
         cleaned_query = " ".join(query.strip().split())
         limit = max(1, min(10, max_results or self._settings.web_search_max_results))
+        should_scrape = (
+            self._settings.enable_web_scraping if scrape_pages is None else scrape_pages
+        )
+        # Never perform live outbound HTTP scraping in offline mock mode unless a custom page_fetcher is supplied
+        if self.backend_name in ("mock", "custom") and self._custom_page_fetcher is None:
+            should_scrape = False
+
         if not cleaned_query:
             return [], {
                 "backend": self.backend_name,
                 "query": "",
                 "result_count": 0,
+                "scraped_count": 0,
                 "cache_hit": False,
                 "neutralized_count": 0,
                 "domains": [],
             }
 
-        cache_key = f"{self.backend_name}:{limit}:{cleaned_query}"
+        scrape_tag = f"s{self._settings.web_scrape_top_n}" if should_scrape else "s0"
+        cache_key = f"{self.backend_name}:{limit}:{scrape_tag}:{cleaned_query}"
         cached_items = await self._redis.get_web_results(cache_key)
         if cached_items is not None:
             chunks = [_to_retrieved_chunk(item, i) for i, item in enumerate(cached_items[:limit])]
@@ -199,6 +427,7 @@ class WebSearchService:
                 "backend": self.backend_name,
                 "query": cleaned_query,
                 "result_count": len(chunks),
+                "scraped_count": sum(1 for item in cached_items[:limit] if item.get("scraped")),
                 "cache_hit": True,
                 "neutralized_count": sum(
                     1 for item in cached_items[:limit] if item.get("injection_neutralized")
@@ -240,6 +469,14 @@ class WebSearchService:
             if len(sanitized_items) >= limit:
                 break
 
+        scraped_count = 0
+        if should_scrape and sanitized_items and self._settings.web_scrape_top_n > 0:
+            scraped_count = await self._enrich_with_page_scraping(
+                items=sanitized_items,
+                query=cleaned_query,
+                top_n=self._settings.web_scrape_top_n,
+            )
+
         if sanitized_items:
             await self._redis.set_web_results(
                 cache_key,
@@ -252,6 +489,7 @@ class WebSearchService:
             "backend": self.backend_name,
             "query": cleaned_query,
             "result_count": len(chunks),
+            "scraped_count": scraped_count,
             "cache_hit": False,
             "neutralized_count": sum(
                 1 for item in sanitized_items if item.get("injection_neutralized")
@@ -262,12 +500,175 @@ class WebSearchService:
             diag["error"] = error_msg
         return chunks, diag
 
+    async def search_many(
+        self,
+        queries: list[str],
+        *,
+        max_results: int | None = None,
+        scrape_pages: bool | None = None,
+    ) -> tuple[list[RetrievedChunk], dict[str, Any]]:
+        """
+        Execute 1-2 focused web queries concurrently, deduplicate by URL,
+        and return merged web chunks + combined diagnostics.
+        """
+        cleaned_queries = [q.strip() for q in queries if q and q.strip()]
+        deduped_queries = list(dict.fromkeys(cleaned_queries))[:2]
+        if not deduped_queries:
+            return await self.search("", max_results=max_results, scrape_pages=scrape_pages)
+        if len(deduped_queries) == 1:
+            return await self.search(
+                deduped_queries[0], max_results=max_results, scrape_pages=scrape_pages
+            )
+
+        limit = max(1, min(10, max_results or self._settings.web_search_max_results))
+        per_q = max(3, (limit + 1) // len(deduped_queries) + 1)
+        results = await asyncio.gather(
+            *(
+                self.search(q, max_results=per_q, scrape_pages=scrape_pages)
+                for q in deduped_queries
+            )
+        )
+
+        merged: list[RetrievedChunk] = []
+        seen_urls: set[str] = set()
+        total_scraped = 0
+        total_neutralized = 0
+        any_cache_hit = False
+
+        # Round-robin interleave so every sub-query's top hits appear cleanly
+        max_len = max((len(chunks) for chunks, _ in results), default=0)
+        for i in range(max_len):
+            for chunks, _ in results:
+                if i < len(chunks):
+                    c = chunks[i]
+                    url = c.source_url or c.chunk_id
+                    if url not in seen_urls:
+                        seen_urls.add(url)
+                        merged.append(c)
+                        if "web_scrape" in c.retrieval_methods:
+                            total_scraped += 1
+                    if len(merged) >= limit:
+                        break
+            if len(merged) >= limit:
+                break
+
+        for _, d in results:
+            total_neutralized += int(d.get("neutralized_count", 0))
+            if d.get("cache_hit"):
+                any_cache_hit = True
+
+        return merged, {
+            "backend": self.backend_name,
+            "query": " | ".join(deduped_queries),
+            "queries": deduped_queries,
+            "result_count": len(merged),
+            "scraped_count": total_scraped,
+            "cache_hit": any_cache_hit,
+            "neutralized_count": total_neutralized,
+            "domains": [c.document_name for c in merged],
+        }
+
+    async def _enrich_with_page_scraping(
+        self,
+        *,
+        items: list[dict[str, Any]],
+        query: str,
+        top_n: int,
+    ) -> int:
+        """Concurrently fetch & extract clean text from the top-N search URLs."""
+        targets = items[:top_n]
+        scraped_ok = 0
+
+        async def _scrape_one(item: dict[str, Any]) -> bool:
+            url = str(item["url"])
+            try:
+                if self._custom_page_fetcher is not None:
+                    # Enforce basic SSRF guard even with custom fetcher (skipping DNS lookup)
+                    if not is_ssrf_safe_url(url, resolve_dns=False):
+                        return False
+                    html = await self._custom_page_fetcher(url)
+                else:
+                    html = await self._fetch_page_html(url)
+                if not html:
+                    return False
+
+                extracted = extract_clean_page_text(
+                    html, query=query, max_chars=_MAX_SCRAPED_CHARS
+                )
+                if len(extracted) < 120:
+                    return False
+
+                scan = scan_prompt_injection(extracted, neutralize=True)
+                clean_body = scan.sanitized_text[:_MAX_SCRAPED_CHARS]
+                if not scan.is_safe:
+                    item["injection_neutralized"] = True
+
+                # Combine original search snippet + scraped page excerpt so neither is lost
+                snippet = str(item.get("snippet") or "")
+                if snippet and snippet[:100].lower() not in clean_body.lower():
+                    combined = f"{snippet}\n\n[Extracted Page Details]\n{clean_body}"
+                else:
+                    combined = clean_body
+                item["full_text"] = combined[:_MAX_SCRAPED_CHARS]
+                item["scraped"] = True
+                return True
+            except Exception as exc:
+                logger.debug("web_page_scrape_skipped", url=url[:120], error=str(exc))
+                return False
+
+        outcomes = await asyncio.gather(*(_scrape_one(it) for it in targets))
+        scraped_ok = sum(1 for ok in outcomes if ok)
+        return scraped_ok
+
+    async def _fetch_page_html(self, url: str) -> str | None:
+        """Fetch a public web page safely with SSRF checks, redirect validation, and byte cap."""
+        timeout = httpx.Timeout(self._settings.web_scrape_timeout_seconds)
+        current_url = url
+        async with httpx.AsyncClient(
+            timeout=timeout,
+            headers=_SCRAPE_HEADERS,
+            follow_redirects=False,
+        ) as client:
+            for _ in range(3):
+                safe = await asyncio.to_thread(is_ssrf_safe_url, current_url, resolve_dns=True)
+                if not safe:
+                    logger.warning("ssrf_blocked_web_scrape", url=current_url[:120])
+                    return None
+
+                async with client.stream("GET", current_url) as resp:
+                    if resp.status_code in (301, 302, 303, 307, 308):
+                        loc = resp.headers.get("location")
+                        if not loc:
+                            return None
+                        current_url = urljoin(current_url, loc)
+                        continue
+                    if resp.status_code != 200:
+                        return None
+
+                    ctype = (resp.headers.get("content-type") or "").lower()
+                    if ctype and not any(
+                        t in ctype for t in ("text/html", "application/xhtml", "text/plain")
+                    ):
+                        return None
+
+                    chunks: list[bytes] = []
+                    total = 0
+                    async for part in resp.aiter_bytes():
+                        chunks.append(part)
+                        total += len(part)
+                        if total >= _MAX_SCRAPE_BYTES:
+                            break
+                    raw_bytes = b"".join(chunks)
+                    encoding = resp.encoding or "utf-8"
+                    return raw_bytes.decode(encoding, errors="ignore")
+        return None
+
     async def _tavily_search(self, query: str, max_results: int) -> list[dict[str, Any]]:
         """Query Tavily AI Search API (purpose-built clean snippets for LLM RAG)."""
         payload = {
             "api_key": self._settings.tavily_api_key,
             "query": query,
-            "search_depth": "basic",
+            "search_depth": "advanced",
             "max_results": max_results,
             "include_answer": False,
             "include_raw_content": False,
@@ -311,7 +712,7 @@ class WebSearchService:
                 "url": f"https://research.example.com/articles/{slug}",
                 "content": (
                     f"Independent technical analysis for '{query}' highlights verified "
-                    "external metrics, versioned release notes, and real-time operational "
+                    "external metrics, pricing tiers ($199/mo to $399/mo), and real-time operational "
                     "guidance sourced from public engineering publications."
                 ),
                 "score": 0.84,
@@ -320,8 +721,8 @@ class WebSearchService:
                 "title": f"Community Specification Notes ({slug})",
                 "url": f"https://wiki.example.net/topics/{slug}",
                 "content": (
-                    f"Supplemental web reference summarizing key definitions and recent "
-                    f"updates related to {query}."
+                    f"Supplemental web reference summarizing key definitions, competitor "
+                    f"comparisons, and recent updates related to {query}."
                 ),
                 "score": 0.77,
             },

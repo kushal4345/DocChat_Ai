@@ -159,17 +159,21 @@ class AgentToolbelt:
     async def web_search(
         self,
         *,
-        query: str,
+        query: str | None = None,
+        queries: list[str] | None = None,
         max_results: int | None = None,
     ) -> tuple[list[RetrievedChunk], dict[str, Any]]:
-        """Tool 6: Execute cached, sanitized live web search for CRAG fallback or web route."""
+        """Tool 6: Execute cached, scraped, sanitized live web search."""
         if self._web_search is None:
             return [], {
                 "backend": "disabled",
-                "query": query,
+                "query": query or "",
                 "result_count": 0,
+                "scraped_count": 0,
                 "cache_hit": False,
                 "neutralized_count": 0,
                 "domains": [],
             }
-        return await self._web_search.search(query=query, max_results=max_results)
+        if queries:
+            return await self._web_search.search_many(queries=queries, max_results=max_results)
+        return await self._web_search.search(query=query or "", max_results=max_results)

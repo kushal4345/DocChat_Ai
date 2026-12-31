@@ -139,7 +139,7 @@ class ContextBuilder:
                 seen_parents.add(chunk.parent_id)
                 copy = chunk.model_copy()
                 if chunk.source_type == "web":
-                    copy.context_text = chunk.text
+                    copy.context_text = chunk.context_text or chunk.text
                 else:
                     parent = parent_map.get(chunk.parent_id)
                     if parent is not None:
@@ -150,7 +150,12 @@ class ContextBuilder:
                         copy.context_text = chunk.text
                 expanded.append(copy)
         else:
-            expanded = [c.model_copy() for c in filtered]
+            expanded = []
+            for chunk in filtered:
+                copy = chunk.model_copy()
+                if not copy.context_text:
+                    copy.context_text = copy.text
+                expanded.append(copy)
 
         # 3. Optional Extractive Contextual Compression
         if enable_compression:
