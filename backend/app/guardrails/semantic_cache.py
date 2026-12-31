@@ -1,6 +1,6 @@
 """
 ===============================================================================
-SEMANTIC CACHE (Embedding Similarity Cache with Corpus-Version Invalidation)
+SEMANTIC CACHE (Redis L1 Vector-Similarity Cache + Neon Corpus Versioning)
 ===============================================================================
 RAG Learning Note:
 Exact string caches (like Redis `GET md5(query)`) miss whenever a user phrases
@@ -8,15 +8,24 @@ the same question slightly differently:
   - "How does RRF combine BM25 and dense search?"
   - "How does Reciprocal Rank Fusion merge dense vectors with BM25?"
 
-A **Semantic Cache** embeds the incoming query and computes cosine similarity
-against previously answered queries in the same `(corpus_version, config)`
-bucket. If `cos_sim >= threshold` (typically 0.95), we serve the verified
-response in ~15ms at ZERO LLM token cost!
+A **Semantic Cache** embeds the incoming query (itself accelerated by our L2
+Redis Embedding Cache!) and computes cosine similarity against previously
+answered queries stored in **Upstash Redis** under the key:
 
-Critical Production Safeguard — Stale-Data Prevention:
-Whenever ANY document is uploaded or deleted, `SQLiteStore` increments
-`corpus_version`. Because cache lookups filter strictly by `corpus_version`,
-uploading a revised PDF invalidates old cached answers automatically!
+    docchat:v{corpus_version}:semcache:{config_fingerprint}
+
+If `cos_sim >= threshold` (typically 0.95), we serve the verified response in
+~15ms at ZERO LLM token cost!
+
+Critical Production Safeguards:
+1. **O(1) Stale-Data Invalidation**: Whenever ANY document is uploaded or
+   deleted, `PostgresStore` atomically increments `corpus_version` in Neon.
+   Because `corpus_version` is embedded directly in the Redis key prefix,
+   uploading a revised PDF immediately switches to a clean cache namespace
+   while old entries expire automatically via Redis TTL!
+2. **Single Query Embedding Reuse**: `lookup()` returns `query_embedding` even
+   on a cache miss so the Orchestrator passes that exact vector directly into
+   `HybridRetriever`, eliminating a redundant embedding API call!
 ===============================================================================
 """
 
@@ -29,7 +38,8 @@ import numpy as np
 
 from app.models.schemas import ChatResponse, RetrievalConfig
 from app.providers.base import EmbeddingProvider
-from app.storage.sqlite_store import SQLiteStore
+from app.storage.redis_store import RedisCacheStore
+from app.storage.relational_base import RelationalStore
 
 
 def compute_config_fingerprint(config: RetrievalConfig) -> str:
@@ -53,16 +63,18 @@ def compute_config_fingerprint(config: RetrievalConfig) -> str:
 
 
 class SemanticCache:
-    """Embedding-similarity cache backed by SQLite with automatic corpus invalidation."""
+    """Embedding-similarity cache backed by Upstash Redis with Neon corpus versioning."""
 
     def __init__(
         self,
         *,
-        sqlite_store: SQLiteStore,
+        db_store: RelationalStore,
+        redis_store: RedisCacheStore,
         embedding_provider: EmbeddingProvider,
         similarity_threshold: float = 0.95,
     ) -> None:
-        self._sqlite = sqlite_store
+        self._db = db_store
+        self._redis = redis_store
         self._embeddings = embedding_provider
         self._threshold = similarity_threshold
 
@@ -76,22 +88,27 @@ class SemanticCache:
         Returns `(cached_response_or_None, best_similarity, query_embedding)`.
         """
         query_vec = await self._embeddings.embed_query(query)
-        version = await self._sqlite.get_corpus_version()
+        version = await self._db.get_corpus_version()
         fingerprint = compute_config_fingerprint(config)
-        entries = await self._sqlite.get_cache_entries(version, fingerprint)
+        entries = await self._redis.get_semantic_entries(version, fingerprint)
         if not entries:
+            await self._redis.record_semantic_miss()
             return None, 0.0, query_vec
 
         q_arr = np.asarray(query_vec, dtype=np.float32)
         q_norm = float(np.linalg.norm(q_arr))
         if q_norm == 0.0:
+            await self._redis.record_semantic_miss()
             return None, 0.0, query_vec
 
         best_entry = None
         best_sim = -1.0
         for entry in entries:
             try:
-                c_vec = np.asarray(json.loads(entry["embedding_json"]), dtype=np.float32)
+                emb_val = entry.get("embedding")
+                if isinstance(emb_val, str):
+                    emb_val = json.loads(emb_val)
+                c_vec = np.asarray(emb_val, dtype=np.float32)
             except Exception:
                 continue
             if c_vec.shape != q_arr.shape:
@@ -103,11 +120,14 @@ class SemanticCache:
                 best_entry = entry
 
         if best_entry is not None and best_sim >= self._threshold:
-            await self._sqlite.increment_cache_hit(int(best_entry["id"]))
+            await self._redis.record_semantic_hit(
+                version, fingerprint, str(best_entry["id"])
+            )
             cached = ChatResponse.model_validate_json(best_entry["response_json"])
             cached.cache_hit = True
             return cached, round(best_sim, 4), query_vec
 
+        await self._redis.record_semantic_miss()
         return None, round(max(0.0, best_sim), 4), query_vec
 
     async def store(
@@ -118,13 +138,13 @@ class SemanticCache:
         query_embedding: list[float],
         response: ChatResponse,
     ) -> None:
-        """Persist a verified response into the semantic cache."""
-        version = await self._sqlite.get_corpus_version()
+        """Persist a verified response into the Redis semantic cache."""
+        version = await self._db.get_corpus_version()
         fingerprint = compute_config_fingerprint(config)
-        await self._sqlite.put_cache_entry(
-            query=query,
-            config_fingerprint=fingerprint,
+        await self._redis.put_semantic_entry(
             corpus_version=version,
+            config_fingerprint=fingerprint,
+            query=query,
             embedding=query_embedding,
             response_json=response.model_dump_json(),
         )
