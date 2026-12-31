@@ -70,9 +70,22 @@ def get_logger(name: str) -> structlog.stdlib.BoundLogger:
 
 @dataclass
 class TimerResult:
-    """Holds elapsed milliseconds recorded by `measure_ms`."""
+    """
+    Holds elapsed milliseconds recorded by `measure_ms`.
+    Supports reading `.duration_ms` BOTH after the `with` block exits AND
+    during early returns inside the `with` block (e.g., Semantic Cache hits)!
+    """
 
-    duration_ms: float = 0.0
+    _start: float = 0.0
+    _final_ms: float | None = None
+
+    @property
+    def duration_ms(self) -> float:
+        if self._final_ms is not None:
+            return self._final_ms
+        if self._start == 0.0:
+            return 0.0
+        return round((time.perf_counter() - self._start) * 1000.0, 2)
 
 
 @contextmanager
@@ -85,9 +98,9 @@ def measure_ms() -> Iterator[TimerResult]:
             results = await hybrid_search(...)
         print(f"Hybrid search took {timer.duration_ms:.1f} ms")
     """
-    result = TimerResult()
     start = time.perf_counter()
+    result = TimerResult(_start=start)
     try:
         yield result
     finally:
-        result.duration_ms = round((time.perf_counter() - start) * 1000.0, 2)
+        result._final_ms = round((time.perf_counter() - start) * 1000.0, 2)

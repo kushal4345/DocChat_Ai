@@ -248,3 +248,15 @@ def test_groq_provider_and_tiered_fast_model_routing() -> None:
     assert primary.provider_name == "gemini"
     assert fast.provider_name == "groq"
     assert fast.model_name == "llama-3.1-8b-instant"
+
+
+def test_measure_ms_reports_live_elapsed_time_on_early_return() -> None:
+    import time
+
+    from app.core.logging import measure_ms
+
+    with measure_ms() as timer:
+        time.sleep(0.015)
+        mid_elapsed = timer.duration_ms
+    assert mid_elapsed >= 10.0
+    assert timer.duration_ms >= mid_elapsed
