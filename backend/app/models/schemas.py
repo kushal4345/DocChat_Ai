@@ -296,9 +296,11 @@ class ChatResponse(BaseModel):
     trace: list[AgentStep] = Field(default_factory=list)
     verification: VerificationResult | None = None
     cache_hit: bool = False
+    prompt_cache_hit: bool = False
     total_latency_ms: float = 0.0
     prompt_tokens: int = 0
     completion_tokens: int = 0
+    cached_tokens: int = 0
 
 
 # =============================================================================

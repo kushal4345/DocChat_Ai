@@ -30,7 +30,7 @@ from app.ingestion.parsers import compute_content_hash, parse_document
 from app.models.schemas import ChunkingStrategy, DocumentRecord, IngestionResult
 from app.providers.base import EmbeddingProvider
 from app.storage.bm25_store import BM25Store
-from app.storage.sqlite_store import SQLiteStore
+from app.storage.relational_base import RelationalStore
 from app.storage.vector_store import QdrantVectorStore
 
 logger = get_logger(__name__)
@@ -44,13 +44,13 @@ class IngestionPipeline:
         *,
         settings: Settings,
         embedding_provider: EmbeddingProvider,
-        sqlite_store: SQLiteStore,
+        db_store: RelationalStore,
         vector_store: QdrantVectorStore,
         bm25_store: BM25Store,
     ) -> None:
         self._settings = settings
         self._embeddings = embedding_provider
-        self._sqlite = sqlite_store
+        self._db = db_store
         self._vectors = vector_store
         self._bm25 = bm25_store
 
@@ -74,7 +74,7 @@ class IngestionPipeline:
 
             # Stage 2: SHA-256 Deduplication (idempotent ingestion)
             content_hash = compute_content_hash(file_bytes)
-            existing = await self._sqlite.find_document_by_hash(content_hash)
+            existing = await self._db.find_document_by_hash(content_hash)
             if existing is not None and not force_reindex:
                 logger.info(
                     "ingestion_deduplicated",
@@ -155,7 +155,7 @@ class IngestionPipeline:
 
             await self._vectors.upsert_chunks(children, vectors)
             await self._bm25.add_chunks(children)
-            await self._sqlite.save_document_and_chunks(doc_record, parents, children)
+            await self._db.save_document_and_chunks(doc_record, parents, children)
 
         logger.info(
             "ingestion_completed",
@@ -191,7 +191,7 @@ class IngestionPipeline:
         """Remove a document cleanly from Qdrant, BM25, and SQLite (bumping cache version)."""
         await self._vectors.delete_by_doc_id(doc_id)
         await self._bm25.delete_by_doc_id(doc_id)
-        deleted = await self._sqlite.delete_document(doc_id)
+        deleted = await self._db.delete_document(doc_id)
         if deleted:
             logger.info("document_deleted", doc_id=doc_id)
         return deleted

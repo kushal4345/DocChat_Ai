@@ -1,18 +1,16 @@
 """
 ===============================================================================
-CORE CONFIGURATION (Pydantic Settings)
+CORE CONFIGURATION (Pydantic Settings — Neon PostgreSQL + Upstash Redis + RAG)
 ===============================================================================
 RAG Learning Note:
-A production RAG system has dozens of tunable hyperparameters across every stage
-of the pipeline (chunking, embedding, hybrid fusion weights, reranking, CRAG,
-Self-RAG, caching, and guardrails). Hardcoding these inside business logic makes
-experimentation and production deployment painful.
-
-Using `pydantic-settings`:
-1. Every setting has a strict Python type, validation bounds, and sensible default.
-2. Values load automatically from environment variables or a `.env` file.
-3. Every RAG parameter is documented so you can understand *why* each knob exists
-   and how tuning it changes precision, recall, latency, and cost.
+Every production hyperparameter lives here with strict types and defaults:
+- Multi-Provider LLMs (Gemini, Groq, OpenAI, Ollama, Mock) + Tiered Fast Model
+- Neon Serverless PostgreSQL (`DATABASE_URL` with PgBouncer pooler settings)
+- Upstash Redis (`REDIS_URL` for L1 Semantic Cache, L2 Embedding Cache, and
+  Distributed Sliding-Window Rate Limiting)
+- Prompt Caching (Prefix-Stable Layout + Gemini Explicit Context Cache)
+- Qdrant Vector Store (Embedded Local OR Remote Production Cluster)
+- All Chunking, Hybrid RRF, Reranking, MMR, CRAG, Self-RAG, & Guardrail knobs
 ===============================================================================
 """
 
@@ -44,6 +42,7 @@ class Settings(BaseSettings):
     log_level: str = "INFO"
     api_host: str = "0.0.0.0"
     api_port: int = 8000
+    frontend_url: str | None = None
     cors_origins: list[str] = Field(
         default_factory=lambda: [
             "http://localhost:5173",
@@ -53,15 +52,20 @@ class Settings(BaseSettings):
     )
 
     # -------------------------------------------------------------------------
-    # 2. LLM & Embedding Provider Settings
+    # 2. LLM & Embedding Provider Settings (+ Tiered Fast-Model Routing!)
     # -------------------------------------------------------------------------
     # Supported LLM backends:
     # - "gemini" : Google Gemini via official `google-genai` SDK
-    # - "openai" : OpenAI or any OpenAI-compatible API (Groq, OpenRouter, vLLM)
+    # - "groq"   : Ultra-low-latency Groq LPU via OpenAI-compatible API
+    # - "openai" : OpenAI or any OpenAI-compatible API (OpenRouter, vLLM)
     # - "ollama" : Local Ollama server via OpenAI-compatible endpoint
     # - "mock"   : Deterministic offline LLM for automated tests & zero-cost demos
-    llm_provider: Literal["gemini", "openai", "ollama", "mock"] = "gemini"
+    llm_provider: Literal["gemini", "groq", "openai", "ollama", "mock"] = "gemini"
     llm_model: str = "gemini-3.5-flash-lite"
+    # Optimization: Optional faster/cheaper model for lightweight control steps
+    # (Adaptive Router, Query Rewriting, CRAG Chunk Grading) while keeping the
+    # primary `llm_model` for final grounded synthesis and summarization!
+    fast_llm_model: str | None = None
     llm_temperature: float = Field(default=0.1, ge=0.0, le=2.0)
     llm_max_tokens: int = Field(default=2048, ge=128, le=32768)
 
@@ -76,15 +80,33 @@ class Settings(BaseSettings):
 
     # API Keys (loaded strictly from environment; never committed to git)
     gemini_api_key: str | None = None
+    groq_api_key: str | None = None
+    groq_base_url: str = "https://api.groq.com/openai/v1"
     openai_api_key: str | None = None
     openai_base_url: str | None = None
     ollama_base_url: str = "http://localhost:11434/v1"
 
     # -------------------------------------------------------------------------
-    # 3. Storage & Indexing (SQLite + Qdrant + BM25)
+    # 3. Database & Distributed Caching (Neon PostgreSQL + Upstash Redis + Qdrant)
     # -------------------------------------------------------------------------
-    # Local directory holding SQLite DB, embedded Qdrant storage, BM25 index,
-    # and uploaded raw files.
+    # Neon Serverless PostgreSQL connection string (asyncpg pool).
+    # Leave empty ONLY in offline CI tests (falls back to pure in-memory store).
+    database_url: str | None = None
+    db_pool_min_size: int = Field(default=2, ge=1, le=20)
+    db_pool_max_size: int = Field(default=10, ge=2, le=100)
+
+    # Upstash Redis (`rediss://...`) for Semantic Cache, Embedding Cache,
+    # Session Memory Cache, and Distributed Sliding-Window Rate Limiting.
+    redis_url: str | None = None
+    redis_cache_ttl_seconds: int = Field(default=86400, ge=60, le=2592000)
+    redis_embedding_cache_ttl_seconds: int = Field(default=604800, ge=300, le=2592000)
+
+    # Prompt Caching (KV Prefix Stabilization + Gemini Explicit Context Cache)
+    enable_prompt_caching: bool = True
+    prompt_cache_min_tokens: int = Field(default=2048, ge=256, le=32768)
+    prompt_cache_ttl_seconds: int = Field(default=1800, ge=60, le=86400)
+
+    # Local storage directory for embedded Qdrant & BM25 index
     data_dir: Path = Path("./data")
 
     # Qdrant supports BOTH embedded on-disk mode (when qdrant_url is empty)
@@ -96,63 +118,28 @@ class Settings(BaseSettings):
     # -------------------------------------------------------------------------
     # 4. Document Chunking Hyperparameters
     # -------------------------------------------------------------------------
-    # - "parent_child" : Index small child chunks, return large parent chunks (best overall)
-    # - "recursive"    : Structure-aware splitting (headings -> paragraphs -> sentences)
-    # - "semantic"     : Embedding similarity breakpoint detection between sentences
-    # - "fixed"        : Simple fixed-size token windows with overlap (baseline)
     default_chunking_strategy: Literal[
         "parent_child", "recursive", "semantic", "fixed"
     ] = "parent_child"
-
-    # Child chunks are intentionally small (250-400 tokens) so their vector embeddings
-    # capture sharp, specific facts without diluting the vector across multiple topics.
     child_chunk_size: int = Field(default=350, ge=80, le=2000)
     child_chunk_overlap: int = Field(default=60, ge=0, le=500)
-
-    # Parent chunks provide rich surrounding context (1000-1800 tokens) to the LLM
-    # once a child chunk matches.
     parent_chunk_size: int = Field(default=1400, ge=300, le=6000)
     parent_chunk_overlap: int = Field(default=180, ge=0, le=1000)
-
-    # Anthropic-style Contextual Retrieval: prepends `[Document: X | Section: Y | Page: Z]`
-    # (and optional summary context) to each chunk before embedding & BM25 indexing.
     enable_contextual_enrichment: bool = True
 
     # -------------------------------------------------------------------------
     # 5. Hybrid Retrieval & Post-Retrieval Hyperparameters
     # -------------------------------------------------------------------------
     default_retrieval_mode: Literal["hybrid", "dense", "sparse"] = "hybrid"
-
-    # Weighted Reciprocal Rank Fusion (RRF):
-    #   RRF(d) = dense_weight / (rrf_k + rank_dense) + sparse_weight / (rrf_k + rank_sparse)
-    # Higher dense_weight favors semantic meaning; higher sparse_weight favors exact keywords.
     dense_weight: float = Field(default=0.6, ge=0.0, le=1.0)
     sparse_weight: float = Field(default=0.4, ge=0.0, le=1.0)
-    # RRF smoothing constant (Cormack et al., 2009 proved k=60 works robustly across domains).
     rrf_k: int = Field(default=60, ge=1, le=200)
-
-    # Recall stage retrieves a wide candidate pool (e.g., 15), then precision stage
-    # (Cross-Encoder Reranker) narrows it down to the sharpest top-5 passages.
     retrieval_top_k: int = Field(default=15, ge=1, le=100)
     rerank_top_k: int = Field(default=5, ge=1, le=30)
-
-    # Cross-Encoder reranking backend:
-    # - "flashrank" : Local ONNX cross-encoder (`ms-marco-MiniLM-L-12-v2`), fast on CPU
-    # - "llm"       : LLM-as-Reranker scoring relevance
-    # - "lexical"   : Zero-dependency deterministic reranker (great for offline tests)
-    # - "none"      : Disable reranking (useful in RAG Lab to compare before/after!)
     reranker_backend: Literal["flashrank", "llm", "lexical", "none"] = "flashrank"
-
-    # MMR (Maximal Marginal Relevance) reduces redundant near-duplicate chunks.
-    # lambda=1.0 => pure relevance; lambda=0.0 => pure diversity; 0.7 is the sweet spot.
     enable_mmr: bool = True
     mmr_lambda: float = Field(default=0.7, ge=0.0, le=1.0)
-
-    # Liu et al. (2023) "Lost in the Middle": place highest-relevance evidence at the
-    # beginning and end of the LLM context window rather than burying it in the center.
     enable_lost_in_middle_reorder: bool = True
-
-    # Minimum normalized relevance score to keep a chunk (drops weak noise).
     min_relevance_score: float = Field(default=0.10, ge=0.0, le=1.0)
 
     # -------------------------------------------------------------------------
@@ -176,17 +163,20 @@ class Settings(BaseSettings):
     rate_limit_requests_per_minute: int = Field(default=60, ge=5, le=5000)
 
     # -------------------------------------------------------------------------
-    # Derived Storage Paths
+    # Derived Paths & Helpers
     # -------------------------------------------------------------------------
+    @property
+    def effective_cors_origins(self) -> list[str]:
+        origins = list(self.cors_origins)
+        if self.frontend_url and self.frontend_url not in origins:
+            origins.append(self.frontend_url)
+        return origins
+
     @property
     def resolved_data_dir(self) -> Path:
         path = self.data_dir.resolve()
         path.mkdir(parents=True, exist_ok=True)
         return path
-
-    @property
-    def sqlite_path(self) -> Path:
-        return self.resolved_data_dir / "docchat.db"
 
     @property
     def qdrant_local_path(self) -> Path:

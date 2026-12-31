@@ -46,7 +46,7 @@ from app.models.schemas import (
 )
 from app.providers.base import LLMProvider
 from app.retrieval.hybrid_search import HybridRetriever
-from app.storage.sqlite_store import SQLiteStore
+from app.storage.relational_base import RelationalStore
 
 logger = get_logger(__name__)
 
@@ -131,11 +131,11 @@ class SummarizationEngine:
         self,
         *,
         llm: LLMProvider,
-        sqlite_store: SQLiteStore,
+        db_store: RelationalStore,
         hybrid_retriever: HybridRetriever,
     ) -> None:
         self._llm = llm
-        self._sqlite = sqlite_store
+        self._db = db_store
         self._retriever = hybrid_retriever
 
     async def _map_single_batch(
@@ -323,11 +323,11 @@ class SummarizationEngine:
     ) -> SummarizeResponse:
         """Execute long-document summarization in the selected architectural mode."""
         with measure_ms() as timer:
-            doc = await self._sqlite.get_document(doc_id)
+            doc = await self._db.get_document(doc_id)
             if doc is None:
                 raise ValueError(f"Document '{doc_id}' not found.")
 
-            parent_chunks = await self._sqlite.get_document_parent_chunks(doc_id)
+            parent_chunks = await self._db.get_document_parent_chunks(doc_id)
             if not parent_chunks:
                 raise ValueError(f"Document '{doc_id}' has no indexed chunks.")
 

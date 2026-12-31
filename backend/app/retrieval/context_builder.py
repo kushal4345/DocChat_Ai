@@ -36,7 +36,7 @@ import re
 
 from app.core.tokens import count_tokens, truncate_to_tokens
 from app.models.schemas import RetrievedChunk
-from app.storage.sqlite_store import SQLiteStore
+from app.storage.relational_base import RelationalStore
 
 _SENT_RE = re.compile(r"(?<=[.!?])\s+")
 _WORD_RE = re.compile(r"[a-z0-9]{3,}")
@@ -93,8 +93,8 @@ def compress_chunk_text(query: str, text: str, max_sentences: int = 6) -> str:
 class ContextBuilder:
     """Transforms reranked child chunks into an optimal, token-budgeted LLM context."""
 
-    def __init__(self, sqlite_store: SQLiteStore) -> None:
-        self._sqlite = sqlite_store
+    def __init__(self, db_store: RelationalStore) -> None:
+        self._db = db_store
 
     async def build(
         self,
@@ -125,7 +125,7 @@ class ContextBuilder:
 
         if enable_parent_expansion:
             parent_ids = [c.parent_id for c in filtered]
-            parent_map = await self._sqlite.get_parent_chunks_by_ids(parent_ids)
+            parent_map = await self._db.get_parent_chunks_by_ids(parent_ids)
             seen_parents: set[str] = set()
 
             for chunk in filtered:

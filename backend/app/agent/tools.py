@@ -32,7 +32,7 @@ from app.models.schemas import (
 )
 from app.retrieval.hybrid_search import HybridRetriever
 from app.retrieval.reranker import RerankerService
-from app.storage.sqlite_store import SQLiteStore
+from app.storage.relational_base import RelationalStore
 from app.summarization.engine import SummarizationEngine
 
 
@@ -42,19 +42,19 @@ class AgentToolbelt:
     def __init__(
         self,
         *,
-        sqlite_store: SQLiteStore,
+        db_store: RelationalStore,
         hybrid_retriever: HybridRetriever,
         reranker: RerankerService,
         summarizer: SummarizationEngine,
     ) -> None:
-        self._sqlite = sqlite_store
+        self._db = db_store
         self._retriever = hybrid_retriever
         self._reranker = reranker
         self._summarizer = summarizer
 
     async def list_documents(self) -> list[DocumentRecord]:
         """Tool 1: List all indexed documents with chunk/token metadata."""
-        return await self._sqlite.list_documents()
+        return await self._db.list_documents()
 
     async def hybrid_search_and_rerank(
         self,
@@ -84,7 +84,7 @@ class AgentToolbelt:
         self, doc_id: str, max_sections: int = 4
     ) -> list[ParentChunk]:
         """Tool 3: Read ordered parent sections directly from a specific document."""
-        parents = await self._sqlite.get_document_parent_chunks(doc_id)
+        parents = await self._db.get_document_parent_chunks(doc_id)
         return parents[:max_sections]
 
     async def compare_documents_retrieval(
