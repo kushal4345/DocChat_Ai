@@ -34,7 +34,7 @@ from google.genai import types
 
 from app.core.logging import get_logger
 from app.core.tokens import count_tokens
-from app.providers.base import EmbeddingProvider, LLMProvider, LLMResponse
+from app.providers.base import EmbeddingProvider, ImageInput, LLMProvider, LLMResponse
 
 logger = get_logger(__name__)
 
@@ -112,6 +112,15 @@ class GeminiLLMProvider(LLMProvider):
             )
             return None
 
+    @staticmethod
+    def _build_contents(prompt: str, images: list[ImageInput] | None) -> str | list:
+        if not images:
+            return prompt
+        parts: list = [prompt]
+        for img in images:
+            parts.append(types.Part.from_bytes(data=img.data, mime_type=img.mime_type))
+        return parts
+
     async def generate(
         self,
         prompt: str,
@@ -121,6 +130,7 @@ class GeminiLLMProvider(LLMProvider):
         max_tokens: int | None = None,
         json_mode: bool = False,
         cached_content: str | None = None,
+        images: list[ImageInput] | None = None,
     ) -> LLMResponse:
         # Gemini forbids passing `system_instruction` alongside `cached_content`
         # because the system instruction is already embedded inside the cache!
@@ -129,12 +139,13 @@ class GeminiLLMProvider(LLMProvider):
             "max_output_tokens": self._default_max_tokens if max_tokens is None else max_tokens,
             "response_mime_type": "application/json" if json_mode else "text/plain",
         }
-        if cached_content:
+        if cached_content and not images:
             config_kwargs["cached_content"] = cached_content
         elif system_prompt:
             config_kwargs["system_instruction"] = system_prompt
 
         config = types.GenerateContentConfig(**config_kwargs)
+        contents = self._build_contents(prompt, images)
 
         # Retry briefly on transient rate-limit / network errors
         last_err: Exception | None = None
@@ -142,7 +153,7 @@ class GeminiLLMProvider(LLMProvider):
             try:
                 response = await self._client.aio.models.generate_content(
                     model=self._model,
-                    contents=prompt,
+                    contents=contents,
                     config=config,
                 )
                 text = response.text or ""
@@ -181,20 +192,22 @@ class GeminiLLMProvider(LLMProvider):
         temperature: float | None = None,
         max_tokens: int | None = None,
         cached_content: str | None = None,
+        images: list[ImageInput] | None = None,
     ) -> AsyncIterator[str]:
         config_kwargs: dict = {
             "temperature": self._default_temperature if temperature is None else temperature,
             "max_output_tokens": self._default_max_tokens if max_tokens is None else max_tokens,
         }
-        if cached_content:
+        if cached_content and not images:
             config_kwargs["cached_content"] = cached_content
         elif system_prompt:
             config_kwargs["system_instruction"] = system_prompt
 
         config = types.GenerateContentConfig(**config_kwargs)
+        contents = self._build_contents(prompt, images)
         stream = await self._client.aio.models.generate_content_stream(
             model=self._model,
-            contents=prompt,
+            contents=contents,
             config=config,
         )
         async for chunk in stream:

@@ -18,13 +18,14 @@ cache savings via `usage.prompt_tokens_details.cached_tokens`!
 
 from __future__ import annotations
 
+import base64
 from collections.abc import AsyncIterator
 
 import numpy as np
 from openai import AsyncOpenAI
 
 from app.core.tokens import count_tokens
-from app.providers.base import EmbeddingProvider, LLMProvider, LLMResponse
+from app.providers.base import EmbeddingProvider, ImageInput, LLMProvider, LLMResponse
 
 
 def _l2_normalize(vec: list[float]) -> list[float]:
@@ -73,6 +74,21 @@ class OpenAICompatLLMProvider(LLMProvider):
     def model_name(self) -> str:
         return self._model
 
+    @staticmethod
+    def _build_user_content(prompt: str, images: list[ImageInput] | None) -> str | list[dict]:
+        if not images:
+            return prompt
+        blocks: list[dict] = [{"type": "text", "text": prompt}]
+        for img in images:
+            b64 = base64.b64encode(img.data).decode("ascii")
+            blocks.append(
+                {
+                    "type": "image_url",
+                    "image_url": {"url": f"data:{img.mime_type};base64,{b64}"},
+                }
+            )
+        return blocks
+
     async def generate(
         self,
         prompt: str,
@@ -82,12 +98,15 @@ class OpenAICompatLLMProvider(LLMProvider):
         max_tokens: int | None = None,
         json_mode: bool = False,
         cached_content: str | None = None,
+        images: list[ImageInput] | None = None,
     ) -> LLMResponse:
         del cached_content  # OpenAI & Groq use automatic KV-prefix prompt caching
         messages = []
         if system_prompt:
             messages.append({"role": "system", "content": system_prompt})
-        messages.append({"role": "user", "content": prompt})
+        messages.append(
+            {"role": "user", "content": self._build_user_content(prompt, images)}
+        )
 
         kwargs: dict = {
             "model": self._model,
@@ -117,12 +136,15 @@ class OpenAICompatLLMProvider(LLMProvider):
         temperature: float | None = None,
         max_tokens: int | None = None,
         cached_content: str | None = None,
+        images: list[ImageInput] | None = None,
     ) -> AsyncIterator[str]:
         del cached_content
         messages = []
         if system_prompt:
             messages.append({"role": "system", "content": system_prompt})
-        messages.append({"role": "user", "content": prompt})
+        messages.append(
+            {"role": "user", "content": self._build_user_content(prompt, images)}
+        )
 
         stream = await self._client.chat.completions.create(
             model=self._model,

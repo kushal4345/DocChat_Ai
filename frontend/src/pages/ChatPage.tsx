@@ -1,4 +1,13 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type ClipboardEvent,
+  type DragEvent,
+  type MouseEvent as ReactMouseEvent,
+  type ReactNode,
+} from 'react';
 import { Link } from 'react-router-dom';
 import {
   ArrowUp,
@@ -9,13 +18,40 @@ import {
   FileText,
   FolderUp,
   Globe,
+  ImagePlus,
+  Loader2,
+  Mic,
   RotateCcw,
   Sparkles,
+  Square,
+  Volume2,
+  X,
 } from 'lucide-react';
+import { api } from '../api/client';
 import { SourcesPanel } from '../components/SourcesPanel';
 import { useAuth } from '../context/AuthContext';
 import { useWorkspace } from '../context/WorkspaceContext';
-import type { Citation } from '../types/rag';
+import type { ChatImagePreview, Citation } from '../types/rag';
+import { WavVoiceRecorder } from '../utils/audioRecorder';
+
+const MAX_ATTACHED_IMAGES = 4;
+const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+const ALLOWED_IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
+
+function formatDuration(sec: number): string {
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return `${m}:${String(s).padStart(2, '0')}`;
+}
+
+function readFileAsDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error(`Could not read "${file.name}".`));
+    reader.readAsDataURL(file);
+  });
+}
 
 const STARTER_PROMPTS = [
   'Summarize the key insights across my uploaded documents.',
@@ -277,7 +313,7 @@ function FormattedAnswer({
 }
 
 export function ChatPage() {
-  const { user } = useAuth();
+  const { user, preferences } = useAuth();
   const {
     documents,
     selectedDocIds,
@@ -296,10 +332,38 @@ export function ChatPage() {
   } = useWorkspace();
 
   const [input, setInput] = useState('');
+  const [attachedImages, setAttachedImages] = useState<ChatImagePreview[]>([]);
+  const [isDraggingImage, setIsDraggingImage] = useState(false);
   const [scopeOpen, setScopeOpen] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+
+  // Sarvam AI Voice Input (STT) state
+  const [isRecording, setIsRecording] = useState(false);
+  const [recordingSec, setRecordingSec] = useState(0);
+  const [isTranscribing, setIsTranscribing] = useState(false);
+
+  // Sarvam AI Click-to-Speak (TTS) state
+  const [speakingTurnId, setSpeakingTurnId] = useState<string | null>(null);
+  const [loadingTtsTurnId, setLoadingTtsTurnId] = useState<string | null>(null);
+
+  const [mediaNotice, setMediaNotice] = useState<string | null>(null);
+
   const bottomRef = useRef<HTMLDivElement>(null);
   const scopeRef = useRef<HTMLDivElement>(null);
+  const imageInputRef = useRef<HTMLInputElement>(null);
+  const recorderRef = useRef<WavVoiceRecorder | null>(null);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const ttsCacheRef = useRef<Map<string, string>>(new Map());
+  const attachedImagesRef = useRef<ChatImagePreview[]>([]);
+  const inputRef = useRef('');
+
+  useEffect(() => {
+    attachedImagesRef.current = attachedImages;
+  }, [attachedImages]);
+
+  useEffect(() => {
+    inputRef.current = input;
+  }, [input]);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -316,13 +380,270 @@ export function ChatPage() {
     return () => window.removeEventListener('mousedown', onDocClick);
   }, [scopeOpen]);
 
+  // Clean up mic recorder, active audio, and cached audio Blob URLs on unmount
+  useEffect(() => {
+    const cache = ttsCacheRef.current;
+    return () => {
+      recorderRef.current?.cancel().catch(() => {});
+      if (audioRef.current) {
+        audioRef.current.pause();
+        audioRef.current = null;
+      }
+      for (const url of cache.values()) {
+        URL.revokeObjectURL(url);
+      }
+      cache.clear();
+    };
+  }, []);
+
   const firstName = user?.full_name.split(' ')[0] || 'there';
 
-  const handleSubmit = (preset?: string) => {
-    const q = (preset ?? input).trim();
-    if (!q || isStreaming) return;
+  const stopSpeech = useCallback(() => {
+    if (audioRef.current) {
+      audioRef.current.pause();
+      audioRef.current.currentTime = 0;
+      audioRef.current = null;
+    }
+    setSpeakingTurnId(null);
+    setLoadingTtsTurnId(null);
+  }, []);
+
+  const handleSpeakMessage = useCallback(
+    async (turnId: string, text: string) => {
+      if (!text.trim()) return;
+      setMediaNotice(null);
+
+      // Clicking the message currently playing (or loading) stops playback cleanly
+      if (speakingTurnId === turnId || loadingTtsTurnId === turnId) {
+        stopSpeech();
+        return;
+      }
+
+      stopSpeech();
+      const speaker = preferences.voiceSpeaker || 'shubh';
+      const language = preferences.voiceLanguage || 'auto';
+      const cacheKey = `${turnId}:${speaker}:${language}`;
+
+      try {
+        let blobUrl = ttsCacheRef.current.get(cacheKey);
+        if (!blobUrl) {
+          setLoadingTtsTurnId(turnId);
+          const audioBlob = await api.synthesizeSpeech({
+            text,
+            language_code: language,
+            speaker,
+          });
+          blobUrl = URL.createObjectURL(audioBlob);
+          ttsCacheRef.current.set(cacheKey, blobUrl);
+        }
+
+        const audio = new Audio(blobUrl);
+        audioRef.current = audio;
+        setLoadingTtsTurnId(null);
+        setSpeakingTurnId(turnId);
+
+        audio.onended = () => {
+          if (audioRef.current === audio) {
+            audioRef.current = null;
+            setSpeakingTurnId(null);
+          }
+        };
+        audio.onerror = () => {
+          if (audioRef.current === audio) {
+            audioRef.current = null;
+            setSpeakingTurnId(null);
+            setMediaNotice('Unable to play synthesized audio.');
+          }
+        };
+
+        await audio.play();
+      } catch (err) {
+        stopSpeech();
+        setMediaNotice(
+          err instanceof Error ? err.message : 'Unable to synthesize speech right now.',
+        );
+      }
+    },
+    [loadingTtsTurnId, preferences.voiceLanguage, preferences.voiceSpeaker, speakingTurnId, stopSpeech],
+  );
+
+  const handleCardClickToSpeak = (
+    e: ReactMouseEvent<HTMLElement>,
+    turnId: string,
+    text: string,
+    streaming?: boolean,
+  ) => {
+    if (streaming || !text.trim()) return;
+    const target = e.target as HTMLElement | null;
+    // Never hijack clicks on citations, copy buttons, links, or text highlight selections
+    if (target?.closest('button, a, input, textarea')) return;
+    const selection = window.getSelection()?.toString().trim();
+    if (selection) return;
+    handleSpeakMessage(turnId, text);
+  };
+
+  const addImageFiles = async (files: FileList | File[]) => {
+    setMediaNotice(null);
+    const list = Array.from(files);
+    if (list.length === 0) return;
+
+    const remaining = MAX_ATTACHED_IMAGES - attachedImagesRef.current.length;
+    if (remaining <= 0) {
+      setMediaNotice(`You can attach up to ${MAX_ATTACHED_IMAGES} images per message.`);
+      return;
+    }
+
+    const added: ChatImagePreview[] = [];
+    for (const file of list.slice(0, remaining)) {
+      const mime = file.type.toLowerCase();
+      if (!ALLOWED_IMAGE_TYPES.has(mime)) {
+        setMediaNotice(`"${file.name}" is not a supported image (use PNG, JPEG, WEBP, or GIF).`);
+        continue;
+      }
+      if (file.size > MAX_IMAGE_BYTES) {
+        setMediaNotice(`"${file.name}" exceeds the 10 MB image limit.`);
+        continue;
+      }
+      try {
+        const dataUrl = await readFileAsDataUrl(file);
+        const commaIdx = dataUrl.indexOf(',');
+        const rawBase64 = commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : dataUrl;
+        added.push({
+          filename: file.name || `image_${Date.now()}.png`,
+          mime_type: mime,
+          data_base64: rawBase64,
+          previewUrl: dataUrl,
+        });
+      } catch (err) {
+        setMediaNotice(err instanceof Error ? err.message : 'Could not attach image.');
+      }
+    }
+
+    if (added.length > 0) {
+      setAttachedImages((prev) => [...prev, ...added].slice(0, MAX_ATTACHED_IMAGES));
+    }
+  };
+
+  const removeAttachedImage = (idx: number) => {
+    setAttachedImages((prev) => prev.filter((_, i) => i !== idx));
+  };
+
+  const handlePaste = (e: ClipboardEvent<HTMLTextAreaElement>) => {
+    const items = e.clipboardData?.items;
+    if (!items) return;
+    const imageFiles: File[] = [];
+    for (const item of Array.from(items)) {
+      if (item.type.startsWith('image/')) {
+        const file = item.getAsFile();
+        if (file) imageFiles.push(file);
+      }
+    }
+    if (imageFiles.length > 0) {
+      e.preventDefault();
+      addImageFiles(imageFiles);
+    }
+  };
+
+  const handleDrop = (e: DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    setIsDraggingImage(false);
+    const files = Array.from(e.dataTransfer.files).filter((f) => f.type.startsWith('image/'));
+    if (files.length > 0) {
+      addImageFiles(files);
+    }
+  };
+
+  const handleSubmit = (preset?: string, overrideImages?: ChatImagePreview[]) => {
+    const q = (preset ?? inputRef.current).trim();
+    const imgs = overrideImages ?? attachedImagesRef.current;
+    if ((!q && imgs.length === 0) || isStreaming) return;
+    stopSpeech();
+    setMediaNotice(null);
     setInput('');
-    sendMessage(q);
+    setAttachedImages([]);
+    sendMessage(q, imgs);
+  };
+
+  const stopAndTranscribe = useCallback(async () => {
+    const recorder = recorderRef.current;
+    if (!recorder) return;
+    recorderRef.current = null;
+    setIsRecording(false);
+    setRecordingSec(0);
+    setIsTranscribing(true);
+    setMediaNotice(null);
+
+    try {
+      const wavBlob = await recorder.stop();
+      if (wavBlob.size <= 1024) {
+        setMediaNotice('No audio detected. Please try speaking again.');
+        return;
+      }
+      const res = await api.transcribeAudio(wavBlob, preferences.voiceLanguage || 'auto');
+      const spoken = res.transcript.trim();
+      if (!spoken) {
+        setMediaNotice('Could not hear speech clearly. Please try again.');
+        return;
+      }
+
+      const existingText = inputRef.current.trim();
+      const combined = existingText ? `${existingText} ${spoken}` : spoken;
+      if (preferences.autoSendVoice && !isStreaming) {
+        const imgs = attachedImagesRef.current;
+        setInput('');
+        setAttachedImages([]);
+        sendMessage(combined, imgs);
+      } else {
+        setInput(combined);
+      }
+    } catch (err) {
+      setMediaNotice(
+        err instanceof Error ? err.message : 'Voice transcription failed. Please try again.',
+      );
+    } finally {
+      setIsTranscribing(false);
+    }
+  }, [isStreaming, preferences.autoSendVoice, preferences.voiceLanguage, sendMessage]);
+
+  const cancelRecording = async () => {
+    const recorder = recorderRef.current;
+    recorderRef.current = null;
+    setIsRecording(false);
+    setRecordingSec(0);
+    if (recorder) {
+      await recorder.cancel();
+    }
+  };
+
+  const toggleMicRecording = async () => {
+    if (isTranscribing || isStreaming) return;
+    if (isRecording) {
+      await stopAndTranscribe();
+      return;
+    }
+
+    stopSpeech();
+    setMediaNotice(null);
+    const recorder = new WavVoiceRecorder();
+    recorderRef.current = recorder;
+    try {
+      await recorder.start({
+        onTick: (sec) => setRecordingSec(sec),
+        onAutoStop: () => {
+          stopAndTranscribe();
+        },
+      });
+      setIsRecording(true);
+      setRecordingSec(0);
+    } catch (err) {
+      recorderRef.current = null;
+      setIsRecording(false);
+      setMediaNotice(
+        err instanceof Error
+          ? err.message
+          : 'Microphone access was blocked. Allow mic permission in your browser.',
+      );
+    }
   };
 
   const handleCopy = async (id: string, text: string) => {
@@ -563,17 +884,46 @@ export function ChatPage() {
           ) : (
             <div className="max-w-3xl mx-auto space-y-6 pb-4">
               {turns.map((turn) => {
+                const isSpeaking = speakingTurnId === turn.id;
+                const isLoadingSpeech = loadingTtsTurnId === turn.id;
+
                 if (turn.role === 'user') {
                   return (
                     <div key={turn.id} className="flex justify-end animate-fade-up">
                       <div
-                        className="max-w-xl rounded-2xl rounded-br-sm px-4 py-3 text-sm leading-relaxed"
+                        onClick={(e) => handleCardClickToSpeak(e, turn.id, turn.content, false)}
+                        title="Click message to listen"
+                        className="max-w-xl rounded-2xl rounded-br-sm px-4 py-3 text-sm leading-relaxed space-y-2.5 cursor-pointer transition-opacity hover:opacity-95"
                         style={{
                           backgroundColor: 'var(--accent)',
                           color: 'var(--accent-ink)',
+                          boxShadow: isSpeaking ? '0 0 0 2px var(--accent-soft)' : undefined,
                         }}
                       >
-                        {turn.content}
+                        {turn.images && turn.images.length > 0 && (
+                          <div className="flex flex-wrap gap-2">
+                            {turn.images.map((img, i) => (
+                              <img
+                                key={`${turn.id}-img-${i}`}
+                                src={img.previewUrl}
+                                alt={img.filename}
+                                className="w-28 h-28 object-cover rounded-xl border border-white/25"
+                              />
+                            ))}
+                          </div>
+                        )}
+                        <div className="flex items-end justify-between gap-3">
+                          <span className="whitespace-pre-wrap">{turn.content}</span>
+                          {(isSpeaking || isLoadingSpeech) && (
+                            <span className="inline-flex items-center gap-1 text-[11px] opacity-90 shrink-0">
+                              {isLoadingSpeech ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              ) : (
+                                <Volume2 className="w-3.5 h-3.5 animate-pulse" />
+                              )}
+                            </span>
+                          )}
+                        </div>
                       </div>
                     </div>
                   );
@@ -582,7 +932,19 @@ export function ChatPage() {
                 const citations = turn.response?.citations ?? [];
 
                 return (
-                  <div key={turn.id} className="surface-card rounded-2xl p-5 md:p-6 space-y-4 animate-fade-up">
+                  <div
+                    key={turn.id}
+                    onClick={(e) =>
+                      handleCardClickToSpeak(e, turn.id, turn.content, turn.isStreaming)
+                    }
+                    title={!turn.isStreaming && turn.content ? 'Click message to listen' : undefined}
+                    className={`surface-card rounded-2xl p-5 md:p-6 space-y-4 animate-fade-up transition-colors ${
+                      !turn.isStreaming && turn.content ? 'cursor-pointer' : ''
+                    }`}
+                    style={{
+                      borderColor: isSpeaking ? 'var(--accent)' : undefined,
+                    }}
+                  >
                     {turn.content ? (
                       <FormattedAnswer
                         text={turn.content}
@@ -648,24 +1010,60 @@ export function ChatPage() {
                           })}
                         </div>
 
-                        <button
-                          type="button"
-                          onClick={() => handleCopy(turn.id, turn.content)}
-                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium transition-colors cursor-pointer ml-auto"
-                          style={{ color: 'var(--ink-muted)' }}
-                        >
-                          {copiedId === turn.id ? (
-                            <>
-                              <Check className="w-3.5 h-3.5" style={{ color: 'var(--success)' }} />
-                              <span style={{ color: 'var(--success)' }}>Copied</span>
-                            </>
-                          ) : (
-                            <>
-                              <Copy className="w-3.5 h-3.5" />
-                              <span>Copy</span>
-                            </>
-                          )}
-                        </button>
+                        <div className="flex items-center gap-1 ml-auto">
+                          <button
+                            type="button"
+                            onClick={() => handleSpeakMessage(turn.id, turn.content)}
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium transition-colors cursor-pointer"
+                            style={
+                              isSpeaking || isLoadingSpeech
+                                ? {
+                                    backgroundColor: 'var(--accent-soft)',
+                                    color: 'var(--accent)',
+                                    border: '1px solid var(--border-accent)',
+                                  }
+                                : {
+                                    color: 'var(--ink-muted)',
+                                  }
+                            }
+                          >
+                            {isLoadingSpeech ? (
+                              <>
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                <span>Loading...</span>
+                              </>
+                            ) : isSpeaking ? (
+                              <>
+                                <Square className="w-3 h-3 fill-current" />
+                                <span>Stop</span>
+                              </>
+                            ) : (
+                              <>
+                                <Volume2 className="w-3.5 h-3.5" />
+                                <span>Listen</span>
+                              </>
+                            )}
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => handleCopy(turn.id, turn.content)}
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium transition-colors cursor-pointer"
+                            style={{ color: 'var(--ink-muted)' }}
+                          >
+                            {copiedId === turn.id ? (
+                              <>
+                                <Check className="w-3.5 h-3.5" style={{ color: 'var(--success)' }} />
+                                <span style={{ color: 'var(--success)' }}>Copied</span>
+                              </>
+                            ) : (
+                              <>
+                                <Copy className="w-3.5 h-3.5" />
+                                <span>Copy</span>
+                              </>
+                            )}
+                          </button>
+                        </div>
                       </div>
                     )}
                   </div>
@@ -676,14 +1074,128 @@ export function ChatPage() {
           )}
         </div>
 
-        {/* Clean Floating Composer */}
+        {/* Clean Floating Multimodal + Voice Composer */}
         <div className="px-5 md:px-10 pb-5 pt-2 shrink-0">
-          <div className="max-w-3xl mx-auto surface-elevated rounded-2xl p-2.5 space-y-2">
+          <div
+            onDragOver={(e) => {
+              e.preventDefault();
+              setIsDraggingImage(true);
+            }}
+            onDragLeave={() => setIsDraggingImage(false)}
+            onDrop={handleDrop}
+            className="max-w-3xl mx-auto surface-elevated rounded-2xl p-2.5 space-y-2 transition-colors"
+            style={{
+              borderColor: isDraggingImage ? 'var(--accent)' : undefined,
+            }}
+          >
+            {/* Media / Voice inline feedback notice */}
+            {mediaNotice && (
+              <div
+                className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-xl text-xs"
+                style={{
+                  backgroundColor: 'var(--danger-soft)',
+                  border: '1px solid var(--danger-border)',
+                  color: 'var(--danger)',
+                }}
+              >
+                <span>{mediaNotice}</span>
+                <button
+                  type="button"
+                  onClick={() => setMediaNotice(null)}
+                  className="p-0.5 rounded hover:opacity-75 cursor-pointer"
+                  aria-label="Dismiss notice"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
+
+            {/* Attached Image Thumbnails */}
+            {attachedImages.length > 0 && (
+              <div className="flex flex-wrap gap-2 px-2 pt-1">
+                {attachedImages.map((img, idx) => (
+                  <div
+                    key={`${img.filename}-${idx}`}
+                    className="relative group rounded-xl overflow-hidden"
+                    style={{ border: '1px solid var(--border-subtle)' }}
+                  >
+                    <img
+                      src={img.previewUrl}
+                      alt={img.filename}
+                      className="w-16 h-16 object-cover block"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => removeAttachedImage(idx)}
+                      className="absolute top-1 right-1 w-5 h-5 rounded-full flex items-center justify-center bg-black/70 text-white opacity-90 hover:opacity-100 cursor-pointer"
+                      aria-label={`Remove ${img.filename}`}
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {/* Live Recording / Transcribing Indicator */}
+            {(isRecording || isTranscribing) && (
+              <div
+                className="flex items-center justify-between gap-3 px-3 py-2 rounded-xl text-xs font-medium"
+                style={{
+                  backgroundColor: isRecording ? 'var(--danger-soft)' : 'var(--accent-soft)',
+                  border: `1px solid ${isRecording ? 'var(--danger-border)' : 'var(--border-accent)'}`,
+                  color: isRecording ? 'var(--danger)' : 'var(--accent)',
+                }}
+              >
+                <div className="flex items-center gap-2">
+                  {isRecording ? (
+                    <>
+                      <span
+                        className="w-2 h-2 rounded-full animate-pulse"
+                        style={{ backgroundColor: 'var(--danger)' }}
+                      />
+                      <span>Listening... {formatDuration(recordingSec)}</span>
+                    </>
+                  ) : (
+                    <>
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      <span>Transcribing speech...</span>
+                    </>
+                  )}
+                </div>
+
+                {isRecording && (
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={cancelRecording}
+                      className="px-2 py-1 rounded-lg text-[11px] font-semibold hover:opacity-80 cursor-pointer"
+                      style={{ color: 'var(--ink-secondary)' }}
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      onClick={stopAndTranscribe}
+                      className="px-2.5 py-1 rounded-lg text-[11px] font-semibold cursor-pointer"
+                      style={{
+                        backgroundColor: 'var(--danger)',
+                        color: '#ffffff',
+                      }}
+                    >
+                      Stop &amp; Send
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+
             <div className="flex items-end gap-2">
               <textarea
                 rows={1}
                 value={input}
                 onChange={(e) => setInput(e.target.value)}
+                onPaste={handlePaste}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' && !e.shiftKey) {
                     e.preventDefault();
@@ -691,17 +1203,50 @@ export function ChatPage() {
                   }
                 }}
                 placeholder={
-                  webSearchEnabled
-                    ? 'Ask about your documents or search the live web...'
-                    : 'Ask a question about your documents...'
+                  attachedImages.length > 0
+                    ? 'Ask a question about the attached image(s)...'
+                    : webSearchEnabled
+                      ? 'Ask, speak, or paste an image — searches docs & web...'
+                      : 'Ask a question, click mic to speak, or attach an image...'
                 }
                 className="flex-1 bg-transparent px-3 py-2 text-sm resize-none focus:outline-none max-h-36"
                 style={{ color: 'var(--ink-primary)' }}
               />
+
+              {/* Voice Input Mic Button (Sarvam STT) */}
+              <button
+                type="button"
+                onClick={toggleMicRecording}
+                disabled={isStreaming || isTranscribing}
+                className="w-9 h-9 rounded-xl flex items-center justify-center transition-all disabled:opacity-35 cursor-pointer shrink-0"
+                style={
+                  isRecording
+                    ? {
+                        backgroundColor: 'var(--danger)',
+                        color: '#ffffff',
+                      }
+                    : {
+                        backgroundColor: 'var(--bg-surface-2)',
+                        color: 'var(--ink-secondary)',
+                        border: '1px solid var(--border-subtle)',
+                      }
+                }
+                title={isRecording ? 'Stop recording' : 'Ask by speaking'}
+                aria-label={isRecording ? 'Stop voice recording' : 'Start voice recording'}
+              >
+                {isTranscribing ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : isRecording ? (
+                  <Square className="w-3.5 h-3.5 fill-current" />
+                ) : (
+                  <Mic className="w-4 h-4" />
+                )}
+              </button>
+
               <button
                 type="button"
                 onClick={() => handleSubmit()}
-                disabled={!input.trim() || isStreaming}
+                disabled={(!input.trim() && attachedImages.length === 0) || isStreaming || isRecording}
                 className="w-9 h-9 rounded-xl flex items-center justify-center transition-opacity disabled:opacity-35 cursor-pointer shrink-0"
                 style={{
                   backgroundColor: 'var(--accent)',
@@ -713,31 +1258,74 @@ export function ChatPage() {
               </button>
             </div>
 
-            <div className="flex items-center justify-between px-2 pt-0.5">
-              <button
-                type="button"
-                onClick={() => setWebSearchEnabled(!webSearchEnabled)}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium transition-colors cursor-pointer"
-                style={
-                  webSearchEnabled
-                    ? {
-                        backgroundColor: 'var(--info-soft)',
-                        color: 'var(--info)',
-                        border: '1px solid var(--info-border)',
-                      }
-                    : {
-                        backgroundColor: 'var(--bg-surface-2)',
-                        color: 'var(--ink-muted)',
-                        border: '1px solid var(--border-subtle)',
-                      }
-                }
-              >
-                <Globe className="w-3.5 h-3.5" />
-                <span>{webSearchEnabled ? 'Web Search: On' : 'Web Search: Off'}</span>
-              </button>
+            <div className="flex items-center justify-between gap-2 px-2 pt-0.5">
+              <div className="flex items-center gap-1.5">
+                {/* Attach Image Button */}
+                <button
+                  type="button"
+                  disabled={isStreaming || attachedImages.length >= MAX_ATTACHED_IMAGES}
+                  onClick={() => imageInputRef.current?.click()}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium transition-colors disabled:opacity-40 cursor-pointer"
+                  style={
+                    attachedImages.length > 0
+                      ? {
+                          backgroundColor: 'var(--accent-soft)',
+                          color: 'var(--accent)',
+                          border: '1px solid var(--border-accent)',
+                        }
+                      : {
+                          backgroundColor: 'var(--bg-surface-2)',
+                          color: 'var(--ink-muted)',
+                          border: '1px solid var(--border-subtle)',
+                        }
+                  }
+                  title="Attach or paste images (PNG, JPEG, WEBP)"
+                >
+                  <ImagePlus className="w-3.5 h-3.5" />
+                  <span>
+                    {attachedImages.length > 0
+                      ? `Images (${attachedImages.length})`
+                      : 'Add Image'}
+                  </span>
+                </button>
+                <input
+                  ref={imageInputRef}
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp,image/gif"
+                  multiple
+                  className="hidden"
+                  onChange={(e) => {
+                    if (e.target.files) addImageFiles(e.target.files);
+                    e.target.value = '';
+                  }}
+                />
+
+                {/* Web Search Toggle */}
+                <button
+                  type="button"
+                  onClick={() => setWebSearchEnabled(!webSearchEnabled)}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium transition-colors cursor-pointer"
+                  style={
+                    webSearchEnabled
+                      ? {
+                          backgroundColor: 'var(--info-soft)',
+                          color: 'var(--info)',
+                          border: '1px solid var(--info-border)',
+                        }
+                      : {
+                          backgroundColor: 'var(--bg-surface-2)',
+                          color: 'var(--ink-muted)',
+                          border: '1px solid var(--border-subtle)',
+                        }
+                  }
+                >
+                  <Globe className="w-3.5 h-3.5" />
+                  <span>{webSearchEnabled ? 'Web Search: On' : 'Web Search: Off'}</span>
+                </button>
+              </div>
 
               <span className="text-[11px] hidden sm:inline" style={{ color: 'var(--ink-muted)' }}>
-                Enter to send · Shift+Enter for new line
+                Click any message to listen · Paste images with Ctrl+V
               </span>
             </div>
           </div>

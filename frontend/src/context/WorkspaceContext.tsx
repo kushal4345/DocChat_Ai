@@ -10,6 +10,7 @@ import { api } from '../api/client';
 import {
   buildRetrievalConfig,
   type AgentStep,
+  type ChatImagePreview,
   type ChatTurn,
   type Citation,
   type DocumentRecord,
@@ -31,7 +32,7 @@ interface WorkspaceContextValue {
   activeCitationIndex: number | null;
   openCitation: (citations: Citation[], index: number) => void;
   closeCitations: () => void;
-  sendMessage: (query: string) => Promise<void>;
+  sendMessage: (query: string, images?: ChatImagePreview[]) => Promise<void>;
   startNewChat: () => Promise<void>;
 }
 
@@ -120,22 +121,24 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const sendMessage = useCallback(
-    async (query: string) => {
+    async (query: string, images?: ChatImagePreview[]) => {
       const trimmed = query.trim();
-      if (!trimmed || isStreaming) return;
+      const attached = images && images.length > 0 ? images : undefined;
+      if ((!trimmed && !attached) || isStreaming) return;
 
       const userTurnId = `u_${Date.now()}`;
       const assistantTurnId = `a_${Date.now() + 1}`;
+      const displayContent = trimmed || (attached ? 'Analyze attached image' : '');
 
       setTurns((prev) => [
         ...prev,
-        { id: userTurnId, role: 'user', content: trimmed },
+        { id: userTurnId, role: 'user', content: displayContent, images: attached },
         {
           id: assistantTurnId,
           role: 'assistant',
           content: '',
           isStreaming: true,
-          statusLabel: 'Searching your documents...',
+          statusLabel: attached ? 'Analyzing image...' : 'Searching your documents...',
         },
       ]);
       setIsStreaming(true);
@@ -145,9 +148,15 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         docIds: selectedDocIds,
       });
 
+      const payloadImages = attached?.map(({ filename, mime_type, data_base64 }) => ({
+        filename,
+        mime_type,
+        data_base64,
+      }));
+
       try {
         await api.streamChat(
-          { query: trimmed, session_id: sessionId, config },
+          { query: trimmed, session_id: sessionId, config, images: payloadImages },
           {
             onStep: (step) => {
               const label = friendlyStatusFromStep(step);

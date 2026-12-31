@@ -11,8 +11,11 @@ import type {
   ChatResponse,
   ChunkingStrategy,
   DocumentRecord,
+  ImageAttachment,
   IngestionResult,
   RetrievalConfig,
+  SpeechStatusResponse,
+  STTResponse,
   SummarizationMode,
   SummarizeResponse,
   UserPublic,
@@ -258,6 +261,7 @@ export const api = {
       query: string;
       session_id: string;
       config: RetrievalConfig;
+      images?: ImageAttachment[];
     },
     callbacks: {
       onStep: (step: AgentStep) => void;
@@ -332,5 +336,48 @@ export const api = {
     if (buffer.trim()) {
       processFrame(buffer);
     }
+  },
+
+  // -------------------------------------------------------------------------
+  // Sarvam AI Speech (STT & TTS)
+  // -------------------------------------------------------------------------
+  async getSpeechStatus(): Promise<SpeechStatusResponse> {
+    return handleJson<SpeechStatusResponse>(await authFetch('/api/speech/status'));
+  },
+
+  async transcribeAudio(audioBlob: Blob, languageCode = 'unknown'): Promise<STTResponse> {
+    const form = new FormData();
+    form.append('file', audioBlob, 'recording.wav');
+    form.append('language_code', languageCode === 'auto' ? 'unknown' : languageCode);
+    return handleJson<STTResponse>(
+      await authFetch('/api/speech/stt', {
+        method: 'POST',
+        body: form,
+      }),
+    );
+  },
+
+  async synthesizeSpeech(params: {
+    text: string;
+    language_code?: string;
+    speaker?: string;
+    pace?: number;
+  }): Promise<Blob> {
+    const resp = await authFetch('/api/speech/tts', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(params),
+    });
+    if (!resp.ok) {
+      let detail = `Speech synthesis failed (${resp.status})`;
+      try {
+        const err = await resp.json();
+        if (typeof err.detail === 'string') detail = err.detail;
+      } catch {
+        // Ignore non-JSON error
+      }
+      throw new Error(detail);
+    }
+    return resp.blob();
   },
 };

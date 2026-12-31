@@ -28,7 +28,7 @@ from collections.abc import AsyncIterator
 from app.core.config import Settings
 from app.core.logging import get_logger
 from app.core.tokens import count_tokens
-from app.providers.base import EmbeddingProvider, LLMProvider, LLMResponse
+from app.providers.base import EmbeddingProvider, ImageInput, LLMProvider, LLMResponse
 from app.providers.gemini import GeminiEmbeddingProvider, GeminiLLMProvider
 from app.providers.local_embed import LocalEmbeddingProvider
 from app.providers.openai_compat import (
@@ -60,8 +60,42 @@ class MockLLMProvider(LLMProvider):
     def model_name(self) -> str:
         return self._model
 
-    def _synthesize_response(self, prompt: str, json_mode: bool) -> str:
+    def _synthesize_response(
+        self,
+        prompt: str,
+        json_mode: bool,
+        images: list[ImageInput] | None = None,
+    ) -> str:
         lower = prompt.lower()
+
+        # 0. Vision OCR / Image Indexing Extraction or Multimodal Image Analysis
+        if images and not json_mode:
+            names = ", ".join(img.filename for img in images)
+            if "transcribe all visible text" in lower or "document vision" in lower:
+                return (
+                    f"# Visual Document Analysis ({names})\n\n"
+                    f"Extracted visual text, structured tables, and key metrics from {names} "
+                    f"({len(images)} image(s), {sum(len(i.data) for i in images)} bytes). "
+                    "Key observations include labeled headings, clear numeric values, and diagram elements."
+                )
+            sources = re.findall(
+                r"\[SOURCE (\d+)\s*\|[^\]]+\]\s*(.*?)(?=\[SOURCE \d+|===|$)",
+                prompt,
+                flags=re.DOTALL,
+            )
+            if sources:
+                src_idx, src_text = sources[0]
+                snippet = " ".join(src_text.split())[:180]
+                return (
+                    f"Looking at the attached image(s) ({names}) alongside your sources:\n\n"
+                    f"- **Visual observation**: Analyzed {names} ({images[0].mime_type}).\n"
+                    f"- **Source comparison**: {snippet} [{src_idx}]"
+                )
+            return (
+                f"Based on the attached image(s) ({names}):\n\n"
+                f"- Detected visual layout and structured content in `{names}` ({images[0].mime_type}).\n"
+                "- You can also ask me to compare this image with your uploaded documents or search the web."
+            )
 
         # 1. Adaptive Query Router JSON (match on exact JSON schema request)
         if json_mode and '"route":' in lower and "simple_rag" in lower:
@@ -276,9 +310,10 @@ class MockLLMProvider(LLMProvider):
         max_tokens: int | None = None,
         json_mode: bool = False,
         cached_content: str | None = None,
+        images: list[ImageInput] | None = None,
     ) -> LLMResponse:
         del cached_content
-        content = self._synthesize_response(prompt, json_mode=json_mode)
+        content = self._synthesize_response(prompt, json_mode=json_mode, images=images)
         return LLMResponse(
             content=content,
             prompt_tokens=count_tokens((system_prompt or "") + "\n" + prompt),
@@ -295,9 +330,10 @@ class MockLLMProvider(LLMProvider):
         temperature: float | None = None,
         max_tokens: int | None = None,
         cached_content: str | None = None,
+        images: list[ImageInput] | None = None,
     ) -> AsyncIterator[str]:
         del cached_content
-        content = self._synthesize_response(prompt, json_mode=False)
+        content = self._synthesize_response(prompt, json_mode=False, images=images)
         # Emit small word chunks to exercise real SSE streaming token-by-token
         words = content.split(" ")
         for i, word in enumerate(words):

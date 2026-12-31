@@ -46,6 +46,7 @@ from app.providers.factory import (
     create_fast_llm_provider,
     create_llm_provider,
 )
+from app.providers.sarvam_speech import SarvamSpeechService
 from app.retrieval.context_builder import ContextBuilder
 from app.retrieval.hybrid_search import HybridRetriever
 from app.retrieval.query_transform import QueryTransformer
@@ -81,6 +82,7 @@ class ServiceContainer:
     semantic_cache: SemanticCache
     summarizer: SummarizationEngine
     orchestrator: AgenticRAGOrchestrator
+    speech: SarvamSpeechService
     evaluator: RAGEvaluator
 
     @property
@@ -165,6 +167,7 @@ def build_service_container(settings: Settings) -> ServiceContainer:
         db_store=db_store,
         vector_store=vector_store,
         bm25_store=bm25_store,
+        llm_provider=llm,
     )
     hybrid_retriever = HybridRetriever(
         embedding_provider=embeddings,
@@ -211,6 +214,7 @@ def build_service_container(settings: Settings) -> ServiceContainer:
         self_rag_verifier=SelfRAGVerifier(llm),
         context_builder=context_builder,
     )
+    speech = SarvamSpeechService(settings=settings)
     evaluator = RAGEvaluator(orchestrator=orchestrator, llm=llm)
 
     return ServiceContainer(
@@ -232,6 +236,7 @@ def build_service_container(settings: Settings) -> ServiceContainer:
         semantic_cache=semantic_cache,
         summarizer=summarizer,
         orchestrator=orchestrator,
+        speech=speech,
         evaluator=evaluator,
     )
 

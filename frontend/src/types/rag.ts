@@ -21,12 +21,46 @@ export type AnswerStyle = 'balanced' | 'thorough' | 'concise';
 export interface UserPreferences {
   answerStyle: AnswerStyle;
   defaultWebSearch: boolean;
+  voiceSpeaker: string;
+  voiceLanguage: string;
+  autoSendVoice: boolean;
 }
 
 export const DEFAULT_USER_PREFERENCES: UserPreferences = {
   answerStyle: 'balanced',
   defaultWebSearch: false,
+  voiceSpeaker: 'shubh',
+  voiceLanguage: 'auto',
+  autoSendVoice: true,
 };
+
+export interface ImageAttachment {
+  filename: string;
+  mime_type: string;
+  data_base64: string;
+}
+
+export interface ChatImagePreview extends ImageAttachment {
+  previewUrl: string;
+}
+
+export interface STTResponse {
+  transcript: string;
+  language_code: string;
+  language_probability: number | null;
+  backend: string;
+}
+
+export interface SpeechStatusResponse {
+  enabled: boolean;
+  backend: string;
+  stt_model: string;
+  tts_model: string;
+  default_speaker: string;
+  default_language: string;
+  speakers: Array<{ id: string; label: string; gender: string }>;
+  languages: Array<{ code: string; label: string }>;
+}
 
 export interface UserPublic {
   user_id: string;
@@ -216,6 +250,7 @@ export interface ChatTurn {
   id: string;
   role: 'user' | 'assistant';
   content: string;
+  images?: ChatImagePreview[];
   isStreaming?: boolean;
   statusLabel?: string;
   response?: ChatResponse;

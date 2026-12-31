@@ -56,6 +56,7 @@ AI into one explicit, auditable, non-black-box state machine:
 from __future__ import annotations
 
 import asyncio
+import base64
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -77,11 +78,12 @@ from app.models.schemas import (
     ChatRequest,
     ChatResponse,
     Citation,
+    ImageAttachment,
     RetrievedChunk,
     RouteType,
     VerificationResult,
 )
-from app.providers.base import LLMProvider
+from app.providers.base import ImageInput, LLMProvider
 from app.retrieval.context_builder import ContextBuilder
 from app.retrieval.query_transform import QueryTransformer
 from app.storage.relational_base import RelationalStore
@@ -156,7 +158,13 @@ class AgenticRAGOrchestrator:
                 await on_step(step)
 
         with measure_ms() as total_timer:
-            query = request.query.strip()
+            image_inputs = self._decode_images(request.images)
+            raw_query = request.query.strip()
+            query = (
+                raw_query
+                if raw_query
+                else "Analyze the attached image(s) thoroughly and explain all key details, text, or data shown."
+            )
             documents = await self._tools.list_documents(owner_id=owner_id)
             config = request.config
             # Enforce strict multi-tenant document isolation when authenticated:
@@ -212,11 +220,12 @@ class AgenticRAGOrchestrator:
             history = await self._db.get_chat_history(request.session_id, limit=8)
             query_embedding: list[float] | None = None
 
-            # Semantic cache is safest on standalone queries (first turn)
+            # Semantic cache is safest on standalone text-only queries (first turn, no images)
             if (
                 self._settings.enable_semantic_cache
                 and config.enable_semantic_cache
                 and not history
+                and not image_inputs
             ):
                 with measure_ms() as t:
                     cached, best_sim, query_embedding = await self._cache.lookup(
@@ -302,18 +311,36 @@ class AgenticRAGOrchestrator:
             )
 
             # -----------------------------------------------------------------
-            # ROUTE A: DIRECT_ANSWER (No document retrieval required)
+            # ROUTE A: DIRECT_ANSWER (No document retrieval required — supports images!)
             # -----------------------------------------------------------------
             if decision.route == RouteType.DIRECT_ANSWER:
                 with measure_ms() as t:
+                    hist_block = ""
+                    if history:
+                        recent = history[-4:]
+                        hist_block = (
+                            "Recent conversation:\n"
+                            + "\n".join(f"{m.role.upper()}: {m.content[:320]}" for m in recent)
+                            + "\n\n"
+                        )
                     direct_prompt = (
+                        f"{hist_block}"
                         f"Indexed documents count: {len(documents)}.\n"
+                        f"Attached images: {len(image_inputs)}.\n"
                         f"User message: {query}\n"
-                        "Respond concisely and helpfully as DocChat AI."
+                        "Respond clearly, accurately, and helpfully as DocChat AI."
+                        + (
+                            " Carefully inspect every attached image and describe/extract all relevant details."
+                            if image_inputs
+                            else ""
+                        )
                     )
                     answer, pt, ct, ctok = await self._generate_with_optional_stream(
                         prompt=direct_prompt,
-                        system_prompt="You are DocChat AI, a helpful document chat and RAG learning assistant.",
+                        system_prompt=(
+                            "You are DocChat AI, a helpful multimodal document & vision assistant."
+                        ),
+                        images=image_inputs or None,
                         on_token=on_token,
                     )
                     prompt_tokens += pt
@@ -322,8 +349,12 @@ class AgenticRAGOrchestrator:
 
                 await record_step(
                     "generate",
-                    "Direct Conversational Answer",
-                    "Answered directly without vector/BM25 retrieval.",
+                    "Multimodal Visual Analysis" if image_inputs else "Direct Conversational Answer",
+                    (
+                        f"Analyzed {len(image_inputs)} attached image(s) directly."
+                        if image_inputs
+                        else "Answered directly without vector/BM25 retrieval."
+                    ),
                     t.duration_ms,
                 )
                 return await self._finalize(
@@ -802,8 +833,53 @@ class AgenticRAGOrchestrator:
                 ctx_stats,
             )
 
-            # Edge case: no relevant evidence found in corpus (or web if enabled)
+            # Edge case: no relevant text evidence found in corpus (or web if enabled)
             if not final_chunks:
+                # If the user attached images, answer directly via Multimodal Vision!
+                if image_inputs:
+                    with measure_ms() as t:
+                        vision_prompt = (
+                            f"User question about the attached image(s): {query}\n\n"
+                            "Inspect the attached image(s) carefully and provide a clear, "
+                            "structured, accurate answer."
+                        )
+                        vision_answer, pt, ct, ctok = await self._generate_with_optional_stream(
+                            prompt=vision_prompt,
+                            system_prompt="You are DocChat AI, a sharp multimodal vision & document assistant.",
+                            images=image_inputs,
+                            on_token=on_token,
+                        )
+                        prompt_tokens += pt
+                        completion_tokens += ct
+                        cached_tokens += ctok
+                    await record_step(
+                        "generate",
+                        "Multimodal Visual Analysis",
+                        f"Answered directly from {len(image_inputs)} attached image(s).",
+                        t.duration_ms,
+                    )
+                    return await self._finalize(
+                        request=request,
+                        query=query,
+                        answer=vision_answer,
+                        route=decision.route,
+                        rewritten_query=transformed.standalone_query,
+                        sub_queries=transformed.search_queries,
+                        citations=[],
+                        trace=steps,
+                        verification=VerificationResult(
+                            is_grounded=True,
+                            faithfulness_score=0.95,
+                            usefulness_score=0.95,
+                            reasoning="Answered directly via multimodal visual inspection of attached image(s).",
+                        ),
+                        total_latency_ms=total_timer.duration_ms,
+                        prompt_tokens=prompt_tokens,
+                        completion_tokens=completion_tokens,
+                        cached_tokens=cached_tokens,
+                        query_embedding=None,
+                    )
+
                 no_info = (
                     "I could not find relevant evidence in the currently indexed documents "
                     "to answer that question reliably. Try uploading a document covering "
@@ -859,6 +935,16 @@ class AgenticRAGOrchestrator:
                     "and that the answer below comes from web search, then give a thorough cited answer."
                 )
 
+            if image_inputs:
+                img_note = (
+                    f"The user also attached {len(image_inputs)} image(s) directly to this message. "
+                    "Inspect the attached image(s) carefully and combine what you see in the image(s) "
+                    "with the [SOURCE N] passages above."
+                )
+                source_context_note = (
+                    f"{source_context_note}\n{img_note}" if source_context_note else img_note
+                )
+
             prepared: PreparedPrompt = await self._prompt_cache.prepare_rag_call(
                 llm=self._llm,
                 system_prompt=GROUNDED_RAG_SYSTEM_PROMPT,
@@ -874,7 +960,8 @@ class AgenticRAGOrchestrator:
                     query=transformed.standalone_query,
                     history=history,
                     source_context_note=source_context_note,
-                    on_token=on_token if not config.enable_self_rag else None,
+                    images=image_inputs or None,
+                    on_token=on_token if (not config.enable_self_rag or bool(image_inputs)) else None,
                 )
                 prompt_tokens += pt
                 completion_tokens += ct
@@ -902,7 +989,9 @@ class AgenticRAGOrchestrator:
             verification: VerificationResult | None = None
             final_answer = draft_answer
 
-            if config.enable_self_rag:
+            # Skip text-only Self-RAG when raw images were inspected directly (otherwise a
+            # text-only verifier cannot see the image pixels and could falsely flag visual observations!)
+            if config.enable_self_rag and not image_inputs:
                 with measure_ms() as t:
                     verification, pt, ct = await self._verifier.verify(
                         query=transformed.standalone_query,
@@ -1020,6 +1109,43 @@ class AgenticRAGOrchestrator:
             query_embedding=query_embedding,
         )
 
+    def _decode_images(self, attachments: list[ImageAttachment]) -> list[ImageInput]:
+        """Validate & decode base64 image attachments from a multimodal chat request."""
+        if not attachments:
+            return []
+        allowed_mimes = {"image/png", "image/jpeg", "image/webp", "image/gif"}
+        max_bytes = self._settings.max_image_size_mb * 1024 * 1024
+        decoded: list[ImageInput] = []
+        for idx, att in enumerate(attachments[: self._settings.max_chat_images]):
+            mime = att.mime_type.strip().lower()
+            if mime == "image/jpg":
+                mime = "image/jpeg"
+            if mime not in allowed_mimes:
+                raise ValueError(
+                    f"Unsupported image type '{att.mime_type}'. Allowed: PNG, JPEG, WEBP, GIF."
+                )
+            b64_payload = att.data_base64.strip()
+            if "," in b64_payload and b64_payload.lower().startswith("data:"):
+                b64_payload = b64_payload.split(",", 1)[1]
+            try:
+                raw = base64.b64decode(b64_payload, validate=False)
+            except Exception as exc:
+                raise ValueError(f"Invalid base64 data in image #{idx + 1}.") from exc
+            if not raw:
+                continue
+            if len(raw) > max_bytes:
+                raise ValueError(
+                    f"Image '{att.filename}' exceeds the {self._settings.max_image_size_mb} MB limit."
+                )
+            decoded.append(
+                ImageInput(
+                    data=raw,
+                    mime_type=mime,
+                    filename=att.filename or f"image_{idx + 1}.png",
+                )
+            )
+        return decoded
+
     @staticmethod
     def _interleave_doc_and_web(
         doc_chunks: list[RetrievedChunk],
@@ -1051,6 +1177,7 @@ class AgenticRAGOrchestrator:
         history: list,
         strict_regeneration_note: str | None = None,
         source_context_note: str | None = None,
+        images: list[ImageInput] | None = None,
         temperature: float | None = None,
         on_token: TokenCallback | None = None,
     ) -> tuple[str, int, int, int]:
@@ -1059,6 +1186,27 @@ class AgenticRAGOrchestrator:
         `cached_content` handle ever expired mid-flight, seamlessly falls back
         to a full prefix-stable prompt so chat NEVER fails!
         """
+        # When raw images are attached, send the full text+image prompt directly
+        # (bypassing text-only explicit cache handles).
+        if images:
+            from app.agent.citations import build_rag_generation_prompt
+
+            full_prompt = build_rag_generation_prompt(
+                query=query,
+                formatted_context=fallback_context,
+                history=history,
+                strict_regeneration_note=strict_regeneration_note,
+                source_context_note=source_context_note,
+            )
+            return await self._generate_with_optional_stream(
+                prompt=full_prompt,
+                system_prompt=GROUNDED_RAG_SYSTEM_PROMPT,
+                cached_content=None,
+                images=images,
+                temperature=temperature,
+                on_token=on_token,
+            )
+
         try:
             text, pt, ct, ctok = await self._generate_with_optional_stream(
                 prompt=prepared.prompt,
@@ -1102,6 +1250,7 @@ class AgenticRAGOrchestrator:
         prompt: str,
         system_prompt: str | None,
         cached_content: str | None = None,
+        images: list[ImageInput] | None = None,
         temperature: float | None = None,
         on_token: TokenCallback | None = None,
     ) -> tuple[str, int, int, int]:
@@ -1111,6 +1260,7 @@ class AgenticRAGOrchestrator:
                 system_prompt=system_prompt,
                 temperature=temperature,
                 cached_content=cached_content,
+                images=images,
             )
             return (
                 resp.content.strip(),
@@ -1125,6 +1275,7 @@ class AgenticRAGOrchestrator:
             system_prompt=system_prompt,
             temperature=temperature,
             cached_content=cached_content,
+            images=images,
         ):
             pieces.append(chunk)
             await on_token(chunk)

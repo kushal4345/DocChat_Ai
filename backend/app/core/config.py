@@ -191,6 +191,18 @@ class Settings(BaseSettings):
             origins.append(self.frontend_url)
         return origins
 
+    # -------------------------------------------------------------------------
+    # 9. Sarvam AI Speech (STT + TTS) & Multimodal Vision
+    # -------------------------------------------------------------------------
+    sarvam_api_key: str | None = None
+    sarvam_base_url: str = "https://api.sarvam.ai"
+    sarvam_stt_model: str = "saaras:v4"
+    sarvam_tts_model: str = "bulbul:v3"
+    sarvam_tts_default_speaker: str = "shubh"
+    sarvam_tts_default_language: str = "en-IN"
+    max_chat_images: int = Field(default=4, ge=1, le=8)
+    max_image_size_mb: int = Field(default=10, ge=1, le=25)
+
     @property
     def resolved_data_dir(self) -> Path:
         path = self.data_dir.resolve()

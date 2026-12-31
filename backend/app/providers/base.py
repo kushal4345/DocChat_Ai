@@ -26,6 +26,15 @@ from typing import Any
 
 
 @dataclass
+class ImageInput:
+    """Decoded binary image passed to multimodal vision LLM providers."""
+
+    data: bytes
+    mime_type: str = "image/png"
+    filename: str = "image.png"
+
+
+@dataclass
 class LLMResponse:
     """Standardized return object from any LLM backend, including KV-cache token savings."""
 
@@ -60,8 +69,9 @@ class LLMProvider(ABC):
         max_tokens: int | None = None,
         json_mode: bool = False,
         cached_content: str | None = None,
+        images: list[ImageInput] | None = None,
     ) -> LLMResponse:
-        """Generate a complete response asynchronously (optionally referencing an explicit KV cache)."""
+        """Generate a complete response asynchronously (supports optional images & KV cache)."""
 
     @abstractmethod
     async def stream(
@@ -72,6 +82,7 @@ class LLMProvider(ABC):
         temperature: float | None = None,
         max_tokens: int | None = None,
         cached_content: str | None = None,
+        images: list[ImageInput] | None = None,
     ) -> AsyncIterator[str]:
         """Yield generated text tokens incrementally for real-time SSE streaming."""
         if False:  # pragma: no cover - typing helper for AsyncIterator

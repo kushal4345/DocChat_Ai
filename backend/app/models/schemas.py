@@ -30,7 +30,7 @@ from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 # =============================================================================
 # Enums representing RAG Architectural Choices
@@ -283,12 +283,27 @@ class ConversationMessage(BaseModel):
     )
 
 
-class ChatRequest(BaseModel):
-    """Request payload for `/api/chat` and `/api/chat/stream`."""
+class ImageAttachment(BaseModel):
+    """Inline image attached to a multimodal chat request."""
 
-    query: str = Field(..., min_length=1, max_length=4000)
+    filename: str = Field(default="image.png", max_length=180)
+    mime_type: str = Field(default="image/png", max_length=64)
+    data_base64: str = Field(..., min_length=16)
+
+
+class ChatRequest(BaseModel):
+    """Request payload for `/api/chat` and `/api/chat/stream` (supports text + images)."""
+
+    query: str = Field(default="", max_length=4000)
     session_id: str = Field(default="default")
     config: RetrievalConfig = Field(default_factory=RetrievalConfig)
+    images: list[ImageAttachment] = Field(default_factory=list, max_length=4)
+
+    @model_validator(mode="after")
+    def _require_query_or_images(self) -> ChatRequest:
+        if not self.query.strip() and not self.images:
+            raise ValueError("Provide a question or attach at least one image.")
+        return self
 
 
 class ChatResponse(BaseModel):

@@ -8,9 +8,11 @@ import {
   Loader2,
   Lock,
   LogOut,
+  Mic,
   Moon,
   Sun,
   User,
+  Volume2,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useTheme, type ThemeMode } from '../context/ThemeContext';
@@ -38,6 +40,30 @@ const ANSWER_STYLES: Array<{ id: AnswerStyle; title: string; desc: string }> = [
     title: 'Quick & Concise',
     desc: 'Streamlined answers for rapid document lookups.',
   },
+];
+
+const VOICE_SPEAKERS = [
+  { id: 'shubh', label: 'Shubh (Male)' },
+  { id: 'priya', label: 'Priya (Female)' },
+  { id: 'ritu', label: 'Ritu (Female)' },
+  { id: 'rahul', label: 'Rahul (Male)' },
+  { id: 'rohan', label: 'Rohan (Male)' },
+  { id: 'neha', label: 'Neha (Female)' },
+];
+
+const VOICE_LANGUAGES = [
+  { code: 'auto', label: 'Auto-detect language' },
+  { code: 'en-IN', label: 'English (India)' },
+  { code: 'hi-IN', label: 'Hindi' },
+  { code: 'bn-IN', label: 'Bengali' },
+  { code: 'ta-IN', label: 'Tamil' },
+  { code: 'te-IN', label: 'Telugu' },
+  { code: 'mr-IN', label: 'Marathi' },
+  { code: 'gu-IN', label: 'Gujarati' },
+  { code: 'kn-IN', label: 'Kannada' },
+  { code: 'ml-IN', label: 'Malayalam' },
+  { code: 'pa-IN', label: 'Punjabi' },
+  { code: 'od-IN', label: 'Odia' },
 ];
 
 export function SettingsPage() {
@@ -293,6 +319,101 @@ export function SettingsPage() {
                   ? 'var(--accent)'
                   : 'var(--border-strong)',
                 justifyContent: preferences.defaultWebSearch ? 'flex-end' : 'flex-start',
+              }}
+            >
+              <span className="w-5 h-5 rounded-full bg-white shadow-sm block" />
+            </button>
+          </div>
+        </section>
+
+        {/* Voice & Speech Section */}
+        <section className="surface-card rounded-2xl p-6 space-y-5">
+          <div className="flex items-center gap-2.5">
+            <Volume2 className="w-4 h-4" style={{ color: 'var(--accent)' }} />
+            <div>
+              <h2 className="font-display text-base font-bold">Voice &amp; Speech</h2>
+              <p className="text-xs mt-0.5" style={{ color: 'var(--ink-secondary)' }}>
+                Configure voice input (mic) and click-to-speak playback on chat messages.
+              </p>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <label className="space-y-1.5">
+              <span className="block text-xs font-medium" style={{ color: 'var(--ink-secondary)' }}>
+                Voice speaker
+              </span>
+              <select
+                value={preferences.voiceSpeaker}
+                onChange={(e) => updatePreferences({ voiceSpeaker: e.target.value })}
+                className="w-full rounded-xl px-3.5 py-2.5 text-sm focus:outline-none"
+                style={{
+                  backgroundColor: 'var(--bg-input)',
+                  border: '1px solid var(--border-subtle)',
+                  color: 'var(--ink-primary)',
+                }}
+              >
+                {VOICE_SPEAKERS.map((sp) => (
+                  <option key={sp.id} value={sp.id}>
+                    {sp.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <label className="space-y-1.5">
+              <span className="block text-xs font-medium" style={{ color: 'var(--ink-secondary)' }}>
+                Speech language
+              </span>
+              <select
+                value={preferences.voiceLanguage}
+                onChange={(e) => updatePreferences({ voiceLanguage: e.target.value })}
+                className="w-full rounded-xl px-3.5 py-2.5 text-sm focus:outline-none"
+                style={{
+                  backgroundColor: 'var(--bg-input)',
+                  border: '1px solid var(--border-subtle)',
+                  color: 'var(--ink-primary)',
+                }}
+              >
+                {VOICE_LANGUAGES.map((lang) => (
+                  <option key={lang.code} value={lang.code}>
+                    {lang.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+
+          <div
+            className="flex items-center justify-between gap-4 pt-4"
+            style={{ borderTop: '1px solid var(--border-subtle)' }}
+          >
+            <div className="flex items-start gap-3">
+              <div
+                className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0"
+                style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}
+              >
+                <Mic className="w-4 h-4" />
+              </div>
+              <div>
+                <p className="text-sm font-semibold">Auto-send after voice recording</p>
+                <p className="text-xs mt-0.5" style={{ color: 'var(--ink-secondary)' }}>
+                  Automatically send your spoken question as soon as transcription finishes.
+                </p>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              role="switch"
+              aria-checked={preferences.autoSendVoice}
+              onClick={() => updatePreferences({ autoSendVoice: !preferences.autoSendVoice })}
+              className="w-11 h-6 rounded-full p-0.5 transition-colors flex items-center shrink-0 cursor-pointer"
+              style={{
+                backgroundColor: preferences.autoSendVoice
+                  ? 'var(--accent)'
+                  : 'var(--border-strong)',
+                justifyContent: preferences.autoSendVoice ? 'flex-end' : 'flex-start',
               }}
             >
               <span className="w-5 h-5 rounded-full bg-white shadow-sm block" />

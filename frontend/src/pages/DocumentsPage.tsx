@@ -39,6 +39,9 @@ function badgeTone(fileType: string): { label: string; bg: string; color: string
   if (ft.includes('doc')) return { label: 'DOCX', bg: 'var(--info-soft)', color: 'var(--info)' };
   if (ft.includes('md')) return { label: 'MD', bg: 'var(--accent-soft)', color: 'var(--accent)' };
   if (ft.includes('htm')) return { label: 'HTML', bg: 'var(--warning-soft)', color: 'var(--warning)' };
+  if (['png', 'jpg', 'jpeg', 'webp'].includes(ft)) {
+    return { label: 'IMG', bg: 'var(--success-soft)', color: 'var(--success)' };
+  }
   return { label: 'TXT', bg: 'var(--bg-surface-2)', color: 'var(--ink-secondary)' };
 }
 
@@ -196,13 +199,13 @@ export function DocumentsPage() {
                 : 'Drag and drop files here, or click to browse'}
           </p>
           <p className="text-xs mt-1" style={{ color: 'var(--ink-muted)' }}>
-            Supports PDF, DOCX, Markdown, HTML, and TXT up to 25 MB
+            Supports PDF, DOCX, Markdown, HTML, TXT, and Images (PNG, JPG, WEBP) up to 25 MB
           </p>
           <input
             ref={fileInputRef}
             type="file"
             multiple
-            accept=".pdf,.docx,.md,.markdown,.txt,.html,.htm"
+            accept=".pdf,.docx,.md,.markdown,.txt,.html,.htm,.png,.jpg,.jpeg,.webp"
             className="hidden"
             onChange={(e) => handleUpload(e.target.files)}
           />

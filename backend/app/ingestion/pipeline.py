@@ -24,20 +24,35 @@ from pathlib import Path
 
 from app.core.config import Settings
 from app.core.logging import get_logger, measure_ms
-from app.guardrails.security import scan_prompt_injection, validate_upload
+from app.guardrails.security import IMAGE_EXTENSIONS, scan_prompt_injection, validate_upload
 from app.ingestion.chunkers import chunk_document
 from app.ingestion.parsers import compute_content_hash, parse_document
-from app.models.schemas import ChunkingStrategy, DocumentRecord, IngestionResult
-from app.providers.base import EmbeddingProvider
+from app.models.schemas import ChunkingStrategy, DocumentRecord, IngestionResult, ParsedPage
+from app.providers.base import EmbeddingProvider, ImageInput, LLMProvider
 from app.storage.bm25_store import BM25Store
 from app.storage.relational_base import RelationalStore
 from app.storage.vector_store import QdrantVectorStore
 
 logger = get_logger(__name__)
 
+_EXT_TO_MIME = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+}
+
+_IMAGE_OCR_PROMPT = (
+    "You are a precision Document Vision & OCR engine.\n"
+    "Transcribe all visible text from this image accurately, preserve headings and bullet lists, "
+    "convert any visible tables into clean Markdown tables, extract chart axes/labels/numbers, "
+    "and add a brief 2-sentence visual summary of diagrams or scenes shown. "
+    "Output clean structured Markdown only."
+)
+
 
 class IngestionPipeline:
-    """Orchestrates parsing, chunking, embedding, and tri-store indexing."""
+    """Orchestrates parsing (text + multimodal Vision OCR), chunking, embedding, and tri-store indexing."""
 
     def __init__(
         self,
@@ -47,12 +62,41 @@ class IngestionPipeline:
         db_store: RelationalStore,
         vector_store: QdrantVectorStore,
         bm25_store: BM25Store,
+        llm_provider: LLMProvider | None = None,
     ) -> None:
         self._settings = settings
         self._embeddings = embedding_provider
         self._db = db_store
         self._vectors = vector_store
         self._bm25 = bm25_store
+        self._llm = llm_provider
+
+    async def _parse_image_via_vision(
+        self, filename: str, ext: str, file_bytes: bytes
+    ) -> list[ParsedPage]:
+        """Extract searchable text, tables, and visual summary from an image using Vision LLM."""
+        if self._llm is None:
+            raise ValueError(
+                "Image document indexing requires a multimodal LLM provider configured."
+            )
+        mime = _EXT_TO_MIME.get(ext, "image/png")
+        resp = await self._llm.generate(
+            _IMAGE_OCR_PROMPT,
+            system_prompt="You are a meticulous multimodal Document Vision OCR assistant.",
+            temperature=0.0,
+            max_tokens=2048,
+            images=[ImageInput(data=file_bytes, mime_type=mime, filename=filename)],
+        )
+        extracted = resp.content.strip()
+        if not extracted:
+            raise ValueError(f"Could not extract readable content from image '{filename}'.")
+        return [
+            ParsedPage(
+                page_number=1,
+                text=extracted,
+                section_title=f"Image: {filename}",
+            )
+        ]
 
     async def ingest_bytes(
         self,
@@ -94,8 +138,11 @@ class IngestionPipeline:
             if existing is not None and force_reindex:
                 await self.delete_document(existing.doc_id)
 
-            # Stage 3: Format-specific parsing preserving pages & section headings
-            pages = parse_document(safe_name, file_bytes)
+            # Stage 3: Format-specific parsing (text docs OR multimodal Vision OCR for images)
+            if ext in IMAGE_EXTENSIONS:
+                pages = await self._parse_image_via_vision(safe_name, ext, file_bytes)
+            else:
+                pages = parse_document(safe_name, file_bytes)
 
             # Stage 4: Indirect prompt-injection scan on untrusted document content
             warnings: list[str] = []

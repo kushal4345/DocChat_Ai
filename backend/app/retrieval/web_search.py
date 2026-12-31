@@ -522,12 +522,20 @@ class WebSearchService:
 
         limit = max(1, min(10, max_results or self._settings.web_search_max_results))
         per_q = max(3, (limit + 1) // len(deduped_queries) + 1)
-        results = await asyncio.gather(
-            *(
-                self.search(q, max_results=per_q, scrape_pages=scrape_pages)
-                for q in deduped_queries
+        if self.backend_name == "duckduckgo":
+            # Run sequentially to avoid triggering concurrent burst rate limits
+            results: list[tuple[list[RetrievedChunk], dict[str, Any]]] = []
+            for q in deduped_queries:
+                results.append(await self.search(q, max_results=per_q, scrape_pages=scrape_pages))
+        else:
+            results = list(
+                await asyncio.gather(
+                    *(
+                        self.search(q, max_results=per_q, scrape_pages=scrape_pages)
+                        for q in deduped_queries
+                    )
+                )
             )
-        )
 
         merged: list[RetrievedChunk] = []
         seen_urls: set[str] = set()
@@ -681,16 +689,26 @@ class WebSearchService:
         return results if isinstance(results, list) else []
 
     async def _duckduckgo_search(self, query: str, max_results: int) -> list[dict[str, Any]]:
-        """Run free zero-API-key DuckDuckGo text search off the main asyncio event loop."""
+        """Run free zero-API-key multi-engine search (`ddgs`) with automatic backend fallback."""
 
         def _sync_ddgs() -> list[dict[str, Any]]:
             from ddgs import DDGS
 
-            with DDGS() as ddgs:
-                results = ddgs.text(query, max_results=max_results)
-                return list(results) if results else []
+            last_exc: Exception | None = None
+            for engine in ("auto", "brave", "yahoo"):
+                try:
+                    with DDGS() as ddgs:
+                        results = list(ddgs.text(query, max_results=max_results, backend=engine) or [])
+                        if results:
+                            return results
+                except Exception as exc:
+                    last_exc = exc
+                    continue
+            if last_exc is not None:
+                raise last_exc
+            return []
 
-        return await asyncio.wait_for(asyncio.to_thread(_sync_ddgs), timeout=15.0)
+        return await asyncio.wait_for(asyncio.to_thread(_sync_ddgs), timeout=18.0)
 
     @staticmethod
     def _mock_search(query: str, max_results: int) -> list[dict[str, Any]]:
