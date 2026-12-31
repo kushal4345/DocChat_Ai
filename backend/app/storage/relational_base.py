@@ -22,6 +22,7 @@ from app.models.schemas import (
     ChildChunk,
     ConversationMessage,
     DocumentRecord,
+    MCPServerRecord,
     ParentChunk,
     UserRecord,
 )
@@ -139,6 +140,24 @@ class RelationalStore(ABC):
         avatar_url: str | None = None,
     ) -> UserRecord | None: ...
 
+    # Universal Pluggable MCP Server Registry Persistence
+    @abstractmethod
+    async def create_mcp_server(self, server: MCPServerRecord) -> MCPServerRecord: ...
+
+    @abstractmethod
+    async def list_mcp_servers(
+        self, *, owner_id: str | None = None
+    ) -> list[MCPServerRecord]: ...
+
+    @abstractmethod
+    async def get_mcp_server(self, server_id: str) -> MCPServerRecord | None: ...
+
+    @abstractmethod
+    async def update_mcp_server(self, server: MCPServerRecord) -> MCPServerRecord: ...
+
+    @abstractmethod
+    async def delete_mcp_server(self, server_id: str) -> bool: ...
+
 
 class InMemoryRelationalStore(RelationalStore):
     """
@@ -154,6 +173,7 @@ class InMemoryRelationalStore(RelationalStore):
         self._messages: dict[str, list[ConversationMessage]] = {}
         self._traces: list[dict[str, Any]] = []
         self._users: dict[str, UserRecord] = {}
+        self._mcp_servers: dict[str, MCPServerRecord] = {}
 
     @property
     def backend_name(self) -> str:
@@ -364,3 +384,29 @@ class InMemoryRelationalStore(RelationalStore):
         updated = user.model_copy(update=updates)
         self._users[user_id] = updated
         return updated
+
+    # -------------------------------------------------------------------------
+    # Universal MCP Server Registry (In-Memory Test Store)
+    # -------------------------------------------------------------------------
+    async def create_mcp_server(self, server: MCPServerRecord) -> MCPServerRecord:
+        self._mcp_servers[server.server_id] = server
+        return server
+
+    async def list_mcp_servers(
+        self, *, owner_id: str | None = None
+    ) -> list[MCPServerRecord]:
+        servers = list(self._mcp_servers.values())
+        if owner_id is not None:
+            servers = [s for s in servers if s.owner_id == owner_id]
+        return sorted(servers, key=lambda s: s.created_at)
+
+    async def get_mcp_server(self, server_id: str) -> MCPServerRecord | None:
+        return self._mcp_servers.get(server_id)
+
+    async def update_mcp_server(self, server: MCPServerRecord) -> MCPServerRecord:
+        updated = server.model_copy(update={"updated_at": datetime.now(UTC).isoformat()})
+        self._mcp_servers[server.server_id] = updated
+        return updated
+
+    async def delete_mcp_server(self, server_id: str) -> bool:
+        return self._mcp_servers.pop(server_id, None) is not None

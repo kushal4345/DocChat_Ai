@@ -124,8 +124,10 @@ class ContextBuilder:
         parents_expanded = 0
 
         if enable_parent_expansion:
-            # Skip DB parent lookups for live web results (they carry full snippets directly)
-            parent_ids = [c.parent_id for c in filtered if c.source_type != "web"]
+            # Skip DB parent lookups for live web & MCP results (they carry full content directly)
+            parent_ids = [
+                c.parent_id for c in filtered if c.source_type not in ("web", "mcp")
+            ]
             parent_map = (
                 await self._db.get_parent_chunks_by_ids(parent_ids)
                 if parent_ids
@@ -138,7 +140,7 @@ class ContextBuilder:
                     continue
                 seen_parents.add(chunk.parent_id)
                 copy = chunk.model_copy()
-                if chunk.source_type == "web":
+                if chunk.source_type in ("web", "mcp"):
                     copy.context_text = chunk.context_text or chunk.text
                 else:
                     parent = parent_map.get(chunk.parent_id)
@@ -180,6 +182,11 @@ class ContextBuilder:
                 header = (
                     f"[SOURCE {idx} | Web: {chunk.document_name} | "
                     f"Title: {chunk.section_title} | URL: {chunk.source_url or 'N/A'}]"
+                )
+            elif chunk.source_type == "mcp":
+                header = (
+                    f"[SOURCE {idx} | MCP ({chunk.document_name}): "
+                    f"{chunk.section_title} | URL: {chunk.source_url or 'N/A'}]"
                 )
             else:
                 header = (

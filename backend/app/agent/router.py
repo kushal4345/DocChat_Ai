@@ -80,12 +80,35 @@ class QueryRouter:
         documents: list[DocumentRecord],
         scoped_doc_ids: list[str] | None = None,
         enable_web_search: bool = False,
+        mcp_servers_summary: list[str] | None = None,
+        force_mcp_tools: bool = False,
         history: list[ConversationMessage] | None = None,
     ) -> RouteDecision:
         """Choose the best `RouteType` for the incoming query."""
-        # Fast path: when no documents are indexed yet, either answer greetings
-        # directly OR dispatch real questions to live Web Search if opted in!
+        # Fast deterministic path when an explicit MCP trigger is active
+        # (e.g., user pasted a GitHub repository URL or attached an active repo context).
+        if force_mcp_tools:
+            return RouteDecision(
+                route=RouteType.MCP_TOOLS,
+                reasoning=(
+                    "Detected an active GitHub repository / MCP connector target; "
+                    "routing to MCP Tools agent."
+                ),
+            )
+
+        has_custom_mcp = bool(mcp_servers_summary)
+
+        # Fast path: when no documents are indexed yet, route to MCP (if custom
+        # external MCP servers exist and non-greeting), Web Search, or Direct Answer.
         if not documents:
+            if has_custom_mcp and not self._is_simple_greeting(query):
+                return RouteDecision(
+                    route=RouteType.MCP_TOOLS,
+                    reasoning=(
+                        "No local documents indexed and external MCP servers are enabled; "
+                        "routing to MCP Tools."
+                    ),
+                )
             if enable_web_search and not self._is_simple_greeting(query):
                 return RouteDecision(
                     route=RouteType.WEB_SEARCH,
@@ -119,6 +142,13 @@ class QueryRouter:
             else ""
         )
 
+        mcp_route_option = (
+            '- "mcp_tools": User explicitly asks to inspect, query, or read from one of these '
+            f"connected external MCP platforms: {'; '.join(mcp_servers_summary or [])}.\n"
+            if has_custom_mcp
+            else ""
+        )
+
         history_block = ""
         if history:
             recent = history[-4:]
@@ -137,7 +167,8 @@ class QueryRouter:
             '- "multi_hop_rag": Complex multi-part question requiring decomposing into sub-questions.\n'
             '- "summarize_doc": User asks to summarize a whole document or get an executive overview.\n'
             '- "compare_docs": User asks to compare/contrast multiple indexed documents.\n'
-            f"{web_route_option}\n"
+            f"{web_route_option}"
+            f"{mcp_route_option}\n"
             f"User Query: {query}\n\n"
             'Return JSON strictly as: {"route": "simple_rag", "reasoning": "one brief sentence"}'
         )
@@ -155,8 +186,10 @@ class QueryRouter:
         except ValueError:
             route_type = RouteType.SIMPLE_RAG
 
-        # Privacy guard: never allow web_search unless explicitly opted in
+        # Privacy & precision guards
         if route_type == RouteType.WEB_SEARCH and not enable_web_search:
+            route_type = RouteType.SIMPLE_RAG
+        if route_type == RouteType.MCP_TOOLS and not has_custom_mcp:
             route_type = RouteType.SIMPLE_RAG
 
         # Only use COMPARE_DOCS when comparing across >=2 docs; otherwise MULTI_HOP_RAG handles single-doc comparisons cleanly

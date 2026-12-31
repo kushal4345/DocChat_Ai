@@ -39,6 +39,9 @@ function badgeTone(fileType: string): { label: string; bg: string; color: string
   if (ft.includes('doc')) return { label: 'DOCX', bg: 'var(--info-soft)', color: 'var(--info)' };
   if (ft.includes('md')) return { label: 'MD', bg: 'var(--accent-soft)', color: 'var(--accent)' };
   if (ft.includes('htm')) return { label: 'HTML', bg: 'var(--warning-soft)', color: 'var(--warning)' };
+  if (ft.includes('github') || ft.includes('repo')) {
+    return { label: 'REPO', bg: 'var(--accent-soft)', color: 'var(--accent)' };
+  }
   if (['png', 'jpg', 'jpeg', 'webp'].includes(ft)) {
     return { label: 'IMG', bg: 'var(--success-soft)', color: 'var(--success)' };
   }

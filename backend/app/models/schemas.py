@@ -80,6 +80,7 @@ class RouteType(StrEnum):
     SUMMARIZE_DOC = "summarize_doc"  # Whole-document summarization routed to SummarizationEngine
     COMPARE_DOCS = "compare_docs"  # Cross-document comparison querying each doc separately
     WEB_SEARCH = "web_search"  # Live web search route (only when opt-in enable_web_search=True)
+    MCP_TOOLS = "mcp_tools"  # Universal MCP server tools (GitHub repos & any user-added MCP server)
 
 
 # =============================================================================
@@ -192,6 +193,11 @@ class RetrievalConfig(BaseModel):
     enable_crag: bool = True
     enable_self_rag: bool = True
     enable_web_search: bool = False  # Privacy-first opt-in CRAG web fallback & live web search
+    enable_mcp_tools: bool = True  # Allow routing to enabled MCP servers when explicitly referenced/active
+    mcp_server_ids: list[str] | None = None  # Optional subset of MCP servers to allow for this request
+    github_repo_url: str | None = None  # Optional active GitHub repo context for chat Q&A
+    github_ref: str | None = None  # Optional GitHub branch/tag/SHA
+    github_token: str | None = None  # Optional per-request GitHub PAT (never persisted)
     enable_semantic_cache: bool = True
     max_agent_iterations: int = Field(default=3, ge=1, le=5)
     doc_ids: list[str] | None = None  # Optional metadata filter restricting search to specific docs
@@ -218,9 +224,9 @@ class RetrievedChunk(BaseModel):
     rrf_score: float = 0.0
     rerank_score: float | None = None
     final_score: float = 0.0
-    retrieval_methods: list[str] = Field(default_factory=list)  # e.g. ["dense", "bm25"] or ["web_search"]
+    retrieval_methods: list[str] = Field(default_factory=list)  # e.g. ["dense", "bm25"] or ["web_search"] or ["mcp:github"]
     crag_grade: str | None = None  # "relevant" | "ambiguous" | "irrelevant"
-    source_type: Literal["document", "web"] = "document"
+    source_type: Literal["document", "web", "mcp"] = "document"
     source_url: str | None = None
 
 
@@ -247,7 +253,7 @@ class Citation(BaseModel):
     final_score: float = 0.0
     retrieval_methods: list[str] = Field(default_factory=list)
     cited_in_answer: bool = True  # True if the LLM actually referenced `[index]`
-    source_type: Literal["document", "web"] = "document"
+    source_type: Literal["document", "web", "mcp"] = "document"
     source_url: str | None = None
 
 
@@ -492,3 +498,242 @@ class AuthProvidersResponse(BaseModel):
 
     email: bool = True
     github: bool = False
+
+
+# =============================================================================
+# 7. Universal Pluggable MCP Host & GitHub Repository Schemas
+# =============================================================================
+
+MCPTransport = Literal["builtin", "streamable_http", "sse", "stdio"]
+
+
+class MCPToolDefinition(BaseModel):
+    """Standardized tool schema discovered from any MCP server."""
+
+    server_id: str
+    server_name: str
+    name: str
+    description: str = ""
+    input_schema: dict[str, Any] = Field(default_factory=dict)
+
+
+class MCPServerRecord(BaseModel):
+    """Internal persisted MCP server configuration (includes secret headers/env)."""
+
+    server_id: str
+    owner_id: str | None = None
+    name: str
+    description: str = ""
+    transport: MCPTransport = "streamable_http"
+    url: str | None = None
+    command: str | None = None
+    args: list[str] = Field(default_factory=list)
+    headers: dict[str, str] = Field(default_factory=dict)
+    env: dict[str, str] = Field(default_factory=dict)
+    enabled: bool = True
+    is_builtin: bool = False
+    cached_tools: list[MCPToolDefinition] = Field(default_factory=list)
+    status: Literal["connected", "configured", "error", "disabled"] = "configured"
+    last_error: str | None = None
+    created_at: str = Field(
+        default_factory=lambda: datetime.now(UTC).isoformat()
+    )
+    updated_at: str = Field(
+        default_factory=lambda: datetime.now(UTC).isoformat()
+    )
+
+
+class MCPServerPublic(BaseModel):
+    """Safe API view of an MCP server (secret values are NEVER echoed back)."""
+
+    server_id: str
+    name: str
+    description: str = ""
+    transport: MCPTransport
+    url: str | None = None
+    command: str | None = None
+    args: list[str] = Field(default_factory=list)
+    header_keys: list[str] = Field(default_factory=list)
+    env_keys: list[str] = Field(default_factory=list)
+    has_credentials: bool = False
+    enabled: bool = True
+    is_builtin: bool = False
+    tools: list[MCPToolDefinition] = Field(default_factory=list)
+    status: Literal["connected", "configured", "error", "disabled"] = "configured"
+    last_error: str | None = None
+    created_at: str
+    updated_at: str
+
+
+class CreateMCPServerRequest(BaseModel):
+    """Register any external MCP server (Streamable HTTP, SSE, or local Stdio)."""
+
+    name: str = Field(..., min_length=2, max_length=80)
+    description: str = Field(default="", max_length=400)
+    transport: Literal["streamable_http", "sse", "stdio"] = "streamable_http"
+    url: str | None = Field(default=None, max_length=1000)
+    command: str | None = Field(default=None, max_length=240)
+    args: list[str] = Field(default_factory=list, max_length=32)
+    headers: dict[str, str] = Field(default_factory=dict)
+    env: dict[str, str] = Field(default_factory=dict)
+    enabled: bool = True
+    discover_tools: bool = True
+
+
+class UpdateMCPServerRequest(BaseModel):
+    """Update an existing MCP server configuration or toggle its state."""
+
+    name: str | None = Field(default=None, min_length=2, max_length=80)
+    description: str | None = Field(default=None, max_length=400)
+    url: str | None = Field(default=None, max_length=1000)
+    command: str | None = Field(default=None, max_length=240)
+    args: list[str] | None = None
+    headers: dict[str, str] | None = None
+    env: dict[str, str] | None = None
+    enabled: bool | None = None
+
+
+class MCPToolCallRequest(BaseModel):
+    """Direct tool invocation payload for testing or explicit connector calls."""
+
+    tool_name: str = Field(..., min_length=1, max_length=160)
+    arguments: dict[str, Any] = Field(default_factory=dict)
+
+
+class MCPToolCallResponse(BaseModel):
+    """Normalized MCP tool execution response."""
+
+    server_id: str
+    server_name: str
+    tool_name: str
+    is_error: bool = False
+    content: str = ""
+    duration_ms: float = 0.0
+    source_url: str | None = None
+
+
+class GitHubInspectRequest(BaseModel):
+    """Inspect a public or private GitHub repository via the GitHub MCP Server."""
+
+    repo_url: str = Field(..., min_length=3, max_length=500)
+    ref: str | None = Field(default=None, max_length=120)
+    github_token: str | None = Field(default=None, max_length=300)
+    force_refresh: bool = False
+
+
+class GitHubFileEntry(BaseModel):
+    """One readable text/code file inside a GitHub repository."""
+
+    path: str
+    directory: str
+    filename: str
+    language: str
+    size_bytes: int
+    line_count: int
+    blob_url: str
+
+
+class GitHubRepoOverviewResponse(BaseModel):
+    """Full structural overview & file tree of a GitHub repository."""
+
+    owner: str
+    repo: str
+    full_name: str
+    ref: str
+    html_url: str
+    description: str = ""
+    total_files: int
+    skipped_files: int
+    total_lines: int
+    languages: dict[str, int] = Field(default_factory=dict)
+    readme_preview: str = ""
+    files: list[GitHubFileEntry] = Field(default_factory=list)
+    from_cache: bool = False
+
+
+class GitHubFileReadRequest(BaseModel):
+    """Read and optionally AI-explain a single file in a GitHub repository."""
+
+    repo_url: str = Field(..., min_length=3, max_length=500)
+    file_path: str = Field(..., min_length=1, max_length=500)
+    ref: str | None = Field(default=None, max_length=120)
+    github_token: str | None = Field(default=None, max_length=300)
+    start_line: int = Field(default=1, ge=1)
+    end_line: int = Field(default=500, ge=1, le=5000)
+    explain: bool = False
+
+
+class GitHubFileReadResponse(BaseModel):
+    """File source code + optional deep AI explanation."""
+
+    repo_full_name: str
+    ref: str
+    file_path: str
+    language: str
+    total_lines: int
+    start_line: int
+    end_line: int
+    truncated: bool = False
+    blob_url: str
+    content: str
+    explanation: str | None = None
+
+
+class GitHubExplainRepoRequest(BaseModel):
+    """Explain EVERY readable file in a GitHub repository using batched Map-Reduce."""
+
+    repo_url: str = Field(..., min_length=3, max_length=500)
+    ref: str | None = Field(default=None, max_length=120)
+    github_token: str | None = Field(default=None, max_length=300)
+    path_prefix: str | None = Field(default=None, max_length=300)
+    max_files: int = Field(default=120, ge=1, le=300)
+
+
+class GitHubFileExplanation(BaseModel):
+    """Structured explanation of a single file within a repository."""
+
+    path: str
+    directory: str
+    language: str
+    line_count: int
+    blob_url: str
+    role: str
+    summary: str
+    key_symbols: list[str] = Field(default_factory=list)
+    dependencies: list[str] = Field(default_factory=list)
+
+
+class GitHubExplainRepoResponse(BaseModel):
+    """Complete repository architecture overview + per-file explanations."""
+
+    repo_full_name: str
+    ref: str
+    html_url: str
+    architecture_overview: str
+    files_explained: int
+    total_repo_files: int
+    explanations: list[GitHubFileExplanation] = Field(default_factory=list)
+    duration_ms: float = 0.0
+
+
+class GitHubIndexRepoRequest(BaseModel):
+    """Index a GitHub repository into DocChat AI's Hybrid RAG Knowledge Base."""
+
+    repo_url: str = Field(..., min_length=3, max_length=500)
+    ref: str | None = Field(default=None, max_length=120)
+    github_token: str | None = Field(default=None, max_length=300)
+    path_prefix: str | None = Field(default=None, max_length=300)
+    max_files: int = Field(default=120, ge=1, le=300)
+    force_reindex: bool = False
+
+
+class GitHubIndexRepoResponse(BaseModel):
+    """Result of indexing a GitHub repository into Qdrant + BM25 + Neon Postgres."""
+
+    repo_full_name: str
+    ref: str
+    files_indexed: int
+    document: DocumentRecord
+    deduplicated: bool = False
+    warnings: list[str] = Field(default_factory=list)
+    duration_ms: float = 0.0

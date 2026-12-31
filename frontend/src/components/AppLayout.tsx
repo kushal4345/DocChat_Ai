@@ -7,6 +7,7 @@ import {
   Menu,
   MessageSquare,
   Moon,
+  Plug,
   Plus,
   Settings,
   Sun,
@@ -28,12 +29,15 @@ export function AppLayout() {
   const navigate = useNavigate();
   const { user, logout } = useAuth();
   const { resolvedTheme, toggleTheme } = useTheme();
-  const { documents, startNewChat } = useWorkspace();
+  const { documents, mcpServers, startNewChat } = useWorkspace();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
+  const enabledMcpCount = mcpServers.filter((s) => s.enabled).length;
 
   const navItems = [
     { to: '/chat', label: 'Chat', icon: MessageSquare },
     { to: '/documents', label: 'Documents', icon: FolderOpen, count: documents.length },
+    { to: '/connectors', label: 'Connectors', icon: Plug, count: enabledMcpCount },
     { to: '/summarize', label: 'Summaries', icon: FileText },
     { to: '/settings', label: 'Settings', icon: Settings },
   ];

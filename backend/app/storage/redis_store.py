@@ -584,6 +584,43 @@ class RedisCacheStore:
         return True
 
     # =========================================================================
+    # GENERIC JSON CACHE (MCP & GitHub Repo Explanations)
+    # =========================================================================
+
+    async def get_json(self, key: str) -> Any | None:
+        namespaced = f"docchat:kv:{key}"
+        if self.is_redis_active and self._client is not None:
+            try:
+                raw = await self._client.get(namespaced)
+                return json.loads(raw) if raw else None
+            except Exception as exc:
+                logger.warning("redis_kv_get_failed", error=str(exc))
+        entry = self._mem_auth_kv.get(namespaced)
+        if entry is None:
+            return None
+        if entry[0] <= time.time():
+            self._mem_auth_kv.pop(namespaced, None)
+            return None
+        try:
+            return json.loads(entry[1])
+        except json.JSONDecodeError:
+            return None
+
+    async def set_json(
+        self, key: str, value: Any, *, ttl_seconds: int = 3600
+    ) -> None:
+        namespaced = f"docchat:kv:{key}"
+        ttl = max(30, ttl_seconds)
+        serialized = json.dumps(value, separators=(",", ":"))
+        if self.is_redis_active and self._client is not None:
+            try:
+                await self._client.setex(namespaced, ttl, serialized)
+                return
+            except Exception as exc:
+                logger.warning("redis_kv_set_failed", error=str(exc))
+        self._mem_auth_kv[namespaced] = (time.time() + ttl, serialized)
+
+    # =========================================================================
     # OBSERVABILITY STATS
     # =========================================================================
 

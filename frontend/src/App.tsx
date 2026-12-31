@@ -7,6 +7,7 @@ import { ThemeProvider } from './context/ThemeContext';
 import { WorkspaceProvider } from './context/WorkspaceContext';
 import { AuthCallbackPage } from './pages/AuthCallbackPage';
 import { ChatPage } from './pages/ChatPage';
+import { ConnectorsPage } from './pages/ConnectorsPage';
 import { DocumentsPage } from './pages/DocumentsPage';
 import { LoginPage } from './pages/LoginPage';
 import { SettingsPage } from './pages/SettingsPage';
@@ -76,6 +77,7 @@ export function App() {
                 <Route index element={<Navigate to="/chat" replace />} />
                 <Route path="chat" element={<ChatPage />} />
                 <Route path="documents" element={<DocumentsPage />} />
+                <Route path="connectors" element={<ConnectorsPage />} />
                 <Route path="summarize" element={<SummarizePage />} />
                 <Route path="settings" element={<SettingsPage />} />
               </Route>

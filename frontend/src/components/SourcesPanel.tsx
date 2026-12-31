@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react';
-import { BookOpen, ExternalLink, FileText, Globe, X } from 'lucide-react';
+import { BookOpen, ExternalLink, FileText, Globe, Plug, X } from 'lucide-react';
 import type { Citation } from '../types/rag';
 
 interface SourcesPanelProps {
@@ -64,6 +64,7 @@ export function SourcesPanel({
         {citations.map((cite) => {
           const isSelected = activeIndex === cite.index;
           const isWeb = cite.source_type === 'web';
+          const isMcp = cite.source_type === 'mcp';
 
           return (
             <div
@@ -114,6 +115,31 @@ export function SourcesPanel({
                         <span className="truncate">{cite.section_title || cite.document_name}</span>
                         <ExternalLink className="w-3 h-3 shrink-0 opacity-75" />
                       </a>
+                      <p className="text-[11px] truncate mt-0.5" style={{ color: 'var(--ink-muted)' }}>
+                        {cite.document_name}
+                      </p>
+                    </>
+                  ) : isMcp ? (
+                    <>
+                      {cite.source_url ? (
+                        <a
+                          href={cite.source_url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          onClick={(e) => e.stopPropagation()}
+                          className="inline-flex items-center gap-1.5 text-xs font-semibold hover:underline max-w-full"
+                          style={{ color: 'var(--accent)' }}
+                        >
+                          <Plug className="w-3.5 h-3.5 shrink-0" />
+                          <span className="truncate">{cite.section_title || cite.document_name}</span>
+                          <ExternalLink className="w-3 h-3 shrink-0 opacity-75" />
+                        </a>
+                      ) : (
+                        <div className="flex items-center gap-1.5 text-xs font-semibold" style={{ color: 'var(--accent)' }}>
+                          <Plug className="w-3.5 h-3.5 shrink-0" />
+                          <span className="truncate">{cite.section_title || cite.document_name}</span>
+                        </div>
+                      )}
                       <p className="text-[11px] truncate mt-0.5" style={{ color: 'var(--ink-muted)' }}>
                         {cite.document_name}
                       </p>

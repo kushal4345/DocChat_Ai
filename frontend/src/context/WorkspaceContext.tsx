@@ -9,11 +9,13 @@ import {
 import { api } from '../api/client';
 import {
   buildRetrievalConfig,
+  type ActiveGitHubRepoContext,
   type AgentStep,
   type ChatImagePreview,
   type ChatTurn,
   type Citation,
   type DocumentRecord,
+  type MCPServerPublic,
 } from '../types/rag';
 import { useAuth } from './AuthContext';
 
@@ -26,6 +28,12 @@ interface WorkspaceContextValue {
   toggleDocScope: (docId: string) => void;
   webSearchEnabled: boolean;
   setWebSearchEnabled: (enabled: boolean) => void;
+  mcpEnabled: boolean;
+  setMcpEnabled: (enabled: boolean) => void;
+  mcpServers: MCPServerPublic[];
+  refreshMcpServers: () => Promise<void>;
+  activeGithubRepo: ActiveGitHubRepoContext | null;
+  setActiveGithubRepo: (repo: ActiveGitHubRepoContext | null) => void;
   turns: ChatTurn[];
   isStreaming: boolean;
   activeCitations: Citation[];
@@ -42,6 +50,8 @@ function friendlyStatusFromStep(step: AgentStep): string {
   switch (step.stage) {
     case 'web_search':
       return 'Searching the web...';
+    case 'mcp_tool':
+      return step.title ? `${step.title}...` : 'Querying connected MCP server...';
     case 'summarize':
       return 'Synthesizing document summary...';
     case 'hybrid_search':
@@ -64,6 +74,9 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const [documentsLoading, setDocumentsLoading] = useState(false);
   const [selectedDocIds, setSelectedDocIds] = useState<string[]>([]);
   const [webSearchEnabled, setWebSearchEnabled] = useState<boolean>(preferences.defaultWebSearch);
+  const [mcpEnabled, setMcpEnabled] = useState<boolean>(true);
+  const [mcpServers, setMcpServers] = useState<MCPServerPublic[]>([]);
+  const [activeGithubRepo, setActiveGithubRepo] = useState<ActiveGitHubRepoContext | null>(null);
   const [sessionId, setSessionId] = useState(() => `chat_${Math.random().toString(36).slice(2, 10)}`);
   const [turns, setTurns] = useState<ChatTurn[]>([]);
   const [isStreaming, setIsStreaming] = useState(false);
@@ -92,18 +105,34 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     }
   }, [isAuthenticated]);
 
+  const refreshMcpServers = useCallback(async () => {
+    if (!isAuthenticated) {
+      setMcpServers([]);
+      return;
+    }
+    try {
+      const list = await api.listMcpServers();
+      setMcpServers(list);
+    } catch {
+      // Keep previous list on transient error
+    }
+  }, [isAuthenticated]);
+
   // Reset workspace cleanly whenever signed-in user changes
   useEffect(() => {
     if (!isAuthenticated) {
       setDocuments([]);
       setSelectedDocIds([]);
+      setMcpServers([]);
+      setActiveGithubRepo(null);
       setTurns([]);
       setActiveCitations([]);
       setActiveCitationIndex(null);
       return;
     }
     refreshDocuments();
-  }, [isAuthenticated, user?.user_id, refreshDocuments]);
+    refreshMcpServers();
+  }, [isAuthenticated, user?.user_id, refreshDocuments, refreshMcpServers]);
 
   const toggleDocScope = useCallback((docId: string) => {
     setSelectedDocIds((prev) =>
@@ -146,6 +175,9 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       const config = buildRetrievalConfig(preferences, {
         enableWebSearch: webSearchEnabled,
         docIds: selectedDocIds,
+        enableMcpTools: mcpEnabled,
+        githubRepoUrl: activeGithubRepo?.url ?? null,
+        githubRef: activeGithubRepo?.ref ?? null,
       });
 
       const payloadImages = attached?.map(({ filename, mime_type, data_base64 }) => ({
@@ -227,7 +259,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         setIsStreaming(false);
       }
     },
-    [isStreaming, preferences, selectedDocIds, sessionId, webSearchEnabled],
+    [activeGithubRepo, isStreaming, mcpEnabled, preferences, selectedDocIds, sessionId, webSearchEnabled],
   );
 
   const startNewChat = useCallback(async () => {
@@ -254,6 +286,12 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         toggleDocScope,
         webSearchEnabled,
         setWebSearchEnabled,
+        mcpEnabled,
+        setMcpEnabled,
+        mcpServers,
+        refreshMcpServers,
+        activeGithubRepo,
+        setActiveGithubRepo,
         turns,
         isStreaming,
         activeCitations,

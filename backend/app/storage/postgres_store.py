@@ -35,6 +35,8 @@ from app.models.schemas import (
     ChunkingStrategy,
     ConversationMessage,
     DocumentRecord,
+    MCPServerRecord,
+    MCPToolDefinition,
     ParentChunk,
     UserRecord,
 )
@@ -139,6 +141,28 @@ CREATE TABLE IF NOT EXISTS docchat_query_traces (
 );
 CREATE INDEX IF NOT EXISTS idx_docchat_traces_created
     ON docchat_query_traces (id DESC);
+
+CREATE TABLE IF NOT EXISTS docchat_mcp_servers (
+    server_id TEXT PRIMARY KEY,
+    owner_id TEXT,
+    name TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    transport TEXT NOT NULL DEFAULT 'streamable_http',
+    url TEXT,
+    command TEXT,
+    args_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+    headers_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+    env_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+    enabled BOOLEAN NOT NULL DEFAULT TRUE,
+    is_builtin BOOLEAN NOT NULL DEFAULT FALSE,
+    cached_tools_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+    status TEXT NOT NULL DEFAULT 'configured',
+    last_error TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_docchat_mcp_owner
+    ON docchat_mcp_servers (owner_id, created_at ASC);
 """
 
 
@@ -688,3 +712,150 @@ class PostgresStore(RelationalStore):
                 avatar_url,
             )
             return self._row_to_user(row) if row else None
+
+    # -------------------------------------------------------------------------
+    # Universal MCP Server Registry Persistence (Neon PostgreSQL)
+    # -------------------------------------------------------------------------
+    @staticmethod
+    def _parse_json_field(val: Any, default: Any) -> Any:
+        if val is None:
+            return default
+        if isinstance(val, str):
+            try:
+                return json.loads(val)
+            except Exception:
+                return default
+        return val
+
+    @classmethod
+    def _row_to_mcp_server(cls, row: asyncpg.Record) -> MCPServerRecord:
+        raw_tools = cls._parse_json_field(row["cached_tools_json"], [])
+        tools = [MCPToolDefinition.model_validate(t) for t in raw_tools if isinstance(t, dict)]
+        transport = row["transport"]
+        if transport not in ("builtin", "streamable_http", "sse", "stdio"):
+            transport = "streamable_http"
+        status = row["status"]
+        if status not in ("connected", "configured", "error", "disabled"):
+            status = "configured"
+        return MCPServerRecord(
+            server_id=row["server_id"],
+            owner_id=row["owner_id"],
+            name=row["name"],
+            description=row["description"] or "",
+            transport=transport,
+            url=row["url"],
+            command=row["command"],
+            args=list(cls._parse_json_field(row["args_json"], [])),
+            headers=dict(cls._parse_json_field(row["headers_json"], {})),
+            env=dict(cls._parse_json_field(row["env_json"], {})),
+            enabled=bool(row["enabled"]),
+            is_builtin=bool(row["is_builtin"]),
+            cached_tools=tools,
+            status=status,
+            last_error=row["last_error"],
+            created_at=row["created_at"].isoformat(),
+            updated_at=row["updated_at"].isoformat(),
+        )
+
+    async def create_mcp_server(self, server: MCPServerRecord) -> MCPServerRecord:
+        async with self.pool.acquire() as conn:
+            row = await conn.fetchrow(
+                """
+                INSERT INTO docchat_mcp_servers (
+                    server_id, owner_id, name, description, transport,
+                    url, command, args_json, headers_json, env_json,
+                    enabled, is_builtin, cached_tools_json, status, last_error
+                ) VALUES (
+                    $1, $2, $3, $4, $5,
+                    $6, $7, $8::jsonb, $9::jsonb, $10::jsonb,
+                    $11, $12, $13::jsonb, $14, $15
+                )
+                RETURNING *
+                """,
+                server.server_id,
+                server.owner_id,
+                server.name,
+                server.description,
+                server.transport,
+                server.url,
+                server.command,
+                json.dumps(server.args),
+                json.dumps(server.headers),
+                json.dumps(server.env),
+                server.enabled,
+                server.is_builtin,
+                json.dumps([t.model_dump() for t in server.cached_tools]),
+                server.status,
+                server.last_error,
+            )
+            return self._row_to_mcp_server(row)
+
+    async def list_mcp_servers(
+        self, *, owner_id: str | None = None
+    ) -> list[MCPServerRecord]:
+        async with self.pool.acquire() as conn:
+            if owner_id is not None:
+                rows = await conn.fetch(
+                    """
+                    SELECT * FROM docchat_mcp_servers
+                    WHERE owner_id = $1
+                    ORDER BY created_at ASC
+                    """,
+                    owner_id,
+                )
+            else:
+                rows = await conn.fetch(
+                    "SELECT * FROM docchat_mcp_servers ORDER BY created_at ASC"
+                )
+            return [self._row_to_mcp_server(r) for r in rows]
+
+    async def get_mcp_server(self, server_id: str) -> MCPServerRecord | None:
+        async with self.pool.acquire() as conn:
+            row = await conn.fetchrow(
+                "SELECT * FROM docchat_mcp_servers WHERE server_id = $1 LIMIT 1",
+                server_id,
+            )
+            return self._row_to_mcp_server(row) if row else None
+
+    async def update_mcp_server(self, server: MCPServerRecord) -> MCPServerRecord:
+        async with self.pool.acquire() as conn:
+            row = await conn.fetchrow(
+                """
+                UPDATE docchat_mcp_servers
+                SET name = $2,
+                    description = $3,
+                    url = $4,
+                    command = $5,
+                    args_json = $6::jsonb,
+                    headers_json = $7::jsonb,
+                    env_json = $8::jsonb,
+                    enabled = $9,
+                    cached_tools_json = $10::jsonb,
+                    status = $11,
+                    last_error = $12,
+                    updated_at = NOW()
+                WHERE server_id = $1
+                RETURNING *
+                """,
+                server.server_id,
+                server.name,
+                server.description,
+                server.url,
+                server.command,
+                json.dumps(server.args),
+                json.dumps(server.headers),
+                json.dumps(server.env),
+                server.enabled,
+                json.dumps([t.model_dump() for t in server.cached_tools]),
+                server.status,
+                server.last_error,
+            )
+            return self._row_to_mcp_server(row) if row else server
+
+    async def delete_mcp_server(self, server_id: str) -> bool:
+        async with self.pool.acquire() as conn:
+            result = await conn.execute(
+                "DELETE FROM docchat_mcp_servers WHERE server_id = $1",
+                server_id,
+            )
+            return result.endswith(" 1")

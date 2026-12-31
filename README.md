@@ -96,8 +96,20 @@ npm run dev
 1. Open **http://localhost:5173** — you will be directed to `/login` (or `/signup`).
 2. Create an account with Email & Password (or sign in via **GitHub OAuth** when configured).
 3. Go to **Documents** (`/documents`) to upload PDFs/DOCX/Markdown/TXT files or load sample documents into your isolated workspace.
-4. Ask questions in **Chat** (`/chat`) with inline `[1]` clickable citations and optional live **Web Search**.
-5. Generate Executive Briefs, Detailed Walkthroughs, or Topic Summaries in **Summaries** (`/summarize`), and toggle **Light / Dark / System** mode or manage your profile in **Settings** (`/settings`).
+4. Ask questions in **Chat** (`/chat`) with inline `[1]` clickable citations, multimodal image attachments, Sarvam AI voice input & click-to-speak TTS, optional live **Web Search**, and connected **MCP Tools**.
+5. Open **Connectors** (`/connectors`) to inspect any public or private **GitHub repository** file-by-file, run **"Explain Every File"** (batched Map-Reduce architecture & per-file walkthrough), index repos straight into Qdrant + BM25 + Neon, or register **any external MCP server** (`Streamable HTTP`, `SSE`, or local `Stdio` — Notion, Linear, Slack, Postgres, Filesystem, custom FastMCP servers).
+6. Generate Executive Briefs, Detailed Walkthroughs, or Topic Summaries in **Summaries** (`/summarize`), and toggle **Light / Dark / System** mode or manage voice & profile settings in **Settings** (`/settings`).
+
+### Standalone GitHub MCP Server (Cursor / Claude Desktop / VS Code)
+You can also launch DocChat AI's built-in official MCP v2 GitHub server standalone for any external MCP client:
+
+```bash
+# Over stdio (default for Claude Desktop / Cursor / VS Code)
+uv run --directory backend python mcp_github_server.py
+
+# Or over Streamable HTTP
+uv run --directory backend python mcp_github_server.py --transport streamable-http
+```
 
 ---
 

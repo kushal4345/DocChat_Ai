@@ -203,9 +203,28 @@ class Settings(BaseSettings):
     max_chat_images: int = Field(default=4, ge=1, le=8)
     max_image_size_mb: int = Field(default=10, ge=1, le=25)
 
+    # -------------------------------------------------------------------------
+    # 10. Universal MCP Host & Built-in GitHub MCP Server
+    # -------------------------------------------------------------------------
+    github_token: str | None = None
+    mcp_enable_builtin_github: bool = True
+    mcp_allow_stdio: bool = True
+    mcp_allow_private_urls: bool = True
+    mcp_tool_timeout_seconds: float = Field(default=35.0, ge=5.0, le=180.0)
+    mcp_max_tool_output_chars: int = Field(default=24000, ge=2000, le=100000)
+    mcp_max_agent_steps: int = Field(default=4, ge=1, le=8)
+    github_cache_ttl_seconds: int = Field(default=1800, ge=60, le=86400)
+    github_max_repo_mb: int = Field(default=50, ge=5, le=250)
+
     @property
     def resolved_data_dir(self) -> Path:
         path = self.data_dir.resolve()
+        path.mkdir(parents=True, exist_ok=True)
+        return path
+
+    @property
+    def github_cache_dir(self) -> Path:
+        path = self.resolved_data_dir / "github_cache"
         path.mkdir(parents=True, exist_ok=True)
         return path
 

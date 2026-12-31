@@ -17,10 +17,12 @@ import {
   Copy,
   FileText,
   FolderUp,
+  GitBranch,
   Globe,
   ImagePlus,
   Loader2,
   Mic,
+  Plug,
   RotateCcw,
   Sparkles,
   Square,
@@ -82,13 +84,14 @@ function renderInline(
       const cite = citations.find((c) => c.index === num);
       if (cite) {
         const isWeb = cite.source_type === 'web';
+        const isMcp = cite.source_type === 'mcp';
         return (
           <button
             key={idx}
             type="button"
             onClick={() => onClickCitation(num)}
             title={
-              isWeb
+              isWeb || isMcp
                 ? `${cite.document_name} — ${cite.section_title}`
                 : `${cite.document_name} — Page ${cite.page_number}`
             }
@@ -321,6 +324,11 @@ export function ChatPage() {
     toggleDocScope,
     webSearchEnabled,
     setWebSearchEnabled,
+    mcpEnabled,
+    setMcpEnabled,
+    mcpServers,
+    activeGithubRepo,
+    setActiveGithubRepo,
     turns,
     isStreaming,
     activeCitations,
@@ -972,6 +980,7 @@ export function ChatPage() {
                         <div className="flex flex-wrap items-center gap-1.5">
                           {citations.map((c) => {
                             const isWeb = c.source_type === 'web';
+                            const isMcp = c.source_type === 'mcp';
                             return (
                               <button
                                 key={`${c.chunk_id}-${c.index}`}
@@ -985,11 +994,17 @@ export function ChatPage() {
                                         border: '1px solid var(--info-border)',
                                         color: 'var(--info)',
                                       }
-                                    : {
-                                        backgroundColor: 'var(--bg-surface-2)',
-                                        border: '1px solid var(--border-subtle)',
-                                        color: 'var(--ink-primary)',
-                                      }
+                                    : isMcp
+                                      ? {
+                                          backgroundColor: 'var(--accent-soft)',
+                                          border: '1px solid var(--border-accent)',
+                                          color: 'var(--accent)',
+                                        }
+                                      : {
+                                          backgroundColor: 'var(--bg-surface-2)',
+                                          border: '1px solid var(--border-subtle)',
+                                          color: 'var(--ink-primary)',
+                                        }
                                 }
                               >
                                 <span
@@ -999,10 +1014,11 @@ export function ChatPage() {
                                   [{c.index}]
                                 </span>
                                 {isWeb && <Globe className="w-3 h-3 shrink-0" />}
-                                <span className="max-w-[140px] truncate font-medium">
-                                  {c.document_name}
+                                {isMcp && <Plug className="w-3 h-3 shrink-0" />}
+                                <span className="max-w-[160px] truncate font-medium">
+                                  {isMcp ? c.section_title || c.document_name : c.document_name}
                                 </span>
-                                {!isWeb && (
+                                {!isWeb && !isMcp && (
                                   <span style={{ color: 'var(--ink-muted)' }}>p.{c.page_number}</span>
                                 )}
                               </button>
@@ -1110,6 +1126,33 @@ export function ChatPage() {
               </div>
             )}
 
+            {/* Active GitHub Repository Context Banner */}
+            {activeGithubRepo && (
+              <div
+                className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-xl text-xs"
+                style={{
+                  backgroundColor: 'var(--accent-soft)',
+                  border: '1px solid var(--border-accent)',
+                  color: 'var(--accent)',
+                }}
+              >
+                <span className="inline-flex items-center gap-1.5 truncate font-medium">
+                  <GitBranch className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate font-mono-tech">{activeGithubRepo.fullName}</span>
+                  <span className="opacity-75">@{activeGithubRepo.ref}</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setActiveGithubRepo(null)}
+                  className="p-0.5 rounded hover:opacity-75 cursor-pointer shrink-0"
+                  title="Detach repository from chat"
+                  aria-label="Detach repository"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
+
             {/* Attached Image Thumbnails */}
             {attachedImages.length > 0 && (
               <div className="flex flex-wrap gap-2 px-2 pt-1">
@@ -1203,11 +1246,13 @@ export function ChatPage() {
                   }
                 }}
                 placeholder={
-                  attachedImages.length > 0
-                    ? 'Ask a question about the attached image(s)...'
-                    : webSearchEnabled
-                      ? 'Ask, speak, or paste an image — searches docs & web...'
-                      : 'Ask a question, click mic to speak, or attach an image...'
+                  activeGithubRepo
+                    ? `Ask anything about ${activeGithubRepo.fullName} (any file, architecture, or compare with docs)...`
+                    : attachedImages.length > 0
+                      ? 'Ask a question about the attached image(s)...'
+                      : webSearchEnabled
+                        ? 'Ask, speak, paste an image, or paste a GitHub repo URL...'
+                        : 'Ask about docs, paste an image or GitHub URL, or click mic to speak...'
                 }
                 className="flex-1 bg-transparent px-3 py-2 text-sm resize-none focus:outline-none max-h-36"
                 style={{ color: 'var(--ink-primary)' }}
@@ -1320,8 +1365,44 @@ export function ChatPage() {
                   }
                 >
                   <Globe className="w-3.5 h-3.5" />
-                  <span>{webSearchEnabled ? 'Web Search: On' : 'Web Search: Off'}</span>
+                  <span>{webSearchEnabled ? 'Web: On' : 'Web: Off'}</span>
                 </button>
+
+                {/* Universal MCP Connectors Toggle */}
+                <button
+                  type="button"
+                  onClick={() => setMcpEnabled(!mcpEnabled)}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium transition-colors cursor-pointer"
+                  style={
+                    mcpEnabled
+                      ? {
+                          backgroundColor: 'var(--accent-soft)',
+                          color: 'var(--accent)',
+                          border: '1px solid var(--border-accent)',
+                        }
+                      : {
+                          backgroundColor: 'var(--bg-surface-2)',
+                          color: 'var(--ink-muted)',
+                          border: '1px solid var(--border-subtle)',
+                        }
+                  }
+                  title="Enable/disable connected MCP servers (GitHub & custom connectors)"
+                >
+                  <Plug className="w-3.5 h-3.5" />
+                  <span>
+                    {mcpEnabled
+                      ? `MCP (${mcpServers.filter((s) => s.enabled).length})`
+                      : 'MCP: Off'}
+                  </span>
+                </button>
+
+                <Link
+                  to="/connectors"
+                  className="hidden sm:inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11.5px] font-medium hover:underline"
+                  style={{ color: 'var(--ink-muted)' }}
+                >
+                  <span>Repos &amp; Servers</span>
+                </Link>
               </div>
 
               <span className="text-[11px] hidden sm:inline" style={{ color: 'var(--ink-muted)' }}>

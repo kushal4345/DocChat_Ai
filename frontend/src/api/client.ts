@@ -10,14 +10,23 @@ import type {
   AuthResponse,
   ChatResponse,
   ChunkingStrategy,
+  CreateMCPServerPayload,
   DocumentRecord,
+  GitHubExplainRepoResponse,
+  GitHubFileExplanation,
+  GitHubFileReadResponse,
+  GitHubIndexRepoResponse,
+  GitHubRepoOverviewResponse,
   ImageAttachment,
   IngestionResult,
+  MCPServerPublic,
+  MCPToolCallResponse,
   RetrievalConfig,
   SpeechStatusResponse,
   STTResponse,
   SummarizationMode,
   SummarizeResponse,
+  UpdateMCPServerPayload,
   UserPublic,
 } from '../types/rag';
 
@@ -379,5 +388,195 @@ export const api = {
       throw new Error(detail);
     }
     return resp.blob();
+  },
+
+  // -------------------------------------------------------------------------
+  // Universal Pluggable MCP Server Hub
+  // -------------------------------------------------------------------------
+  async listMcpServers(): Promise<MCPServerPublic[]> {
+    return handleJson<MCPServerPublic[]>(await authFetch('/api/mcp/servers'));
+  },
+
+  async addMcpServer(payload: CreateMCPServerPayload): Promise<MCPServerPublic> {
+    return handleJson<MCPServerPublic>(
+      await authFetch('/api/mcp/servers', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      }),
+    );
+  },
+
+  async updateMcpServer(
+    serverId: string,
+    payload: UpdateMCPServerPayload,
+  ): Promise<MCPServerPublic> {
+    return handleJson<MCPServerPublic>(
+      await authFetch(`/api/mcp/servers/${encodeURIComponent(serverId)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      }),
+    );
+  },
+
+  async deleteMcpServer(serverId: string): Promise<void> {
+    await handleJson(
+      await authFetch(`/api/mcp/servers/${encodeURIComponent(serverId)}`, {
+        method: 'DELETE',
+      }),
+    );
+  },
+
+  async testMcpServer(serverId: string): Promise<MCPServerPublic> {
+    return handleJson<MCPServerPublic>(
+      await authFetch(`/api/mcp/servers/${encodeURIComponent(serverId)}/test`, {
+        method: 'POST',
+      }),
+    );
+  },
+
+  async callMcpTool(
+    serverId: string,
+    toolName: string,
+    args: Record<string, unknown>,
+  ): Promise<MCPToolCallResponse> {
+    return handleJson<MCPToolCallResponse>(
+      await authFetch(`/api/mcp/servers/${encodeURIComponent(serverId)}/call`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ tool_name: toolName, arguments: args }),
+      }),
+    );
+  },
+
+  // -------------------------------------------------------------------------
+  // GitHub Repository Explorer, File-by-File Explainer & RAG Indexer
+  // -------------------------------------------------------------------------
+  async inspectGithubRepo(params: {
+    repo_url: string;
+    ref?: string;
+    github_token?: string;
+    force_refresh?: boolean;
+  }): Promise<GitHubRepoOverviewResponse> {
+    return handleJson<GitHubRepoOverviewResponse>(
+      await authFetch('/api/mcp/github/inspect', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(params),
+      }),
+    );
+  },
+
+  async readGithubFile(params: {
+    repo_url: string;
+    file_path: string;
+    ref?: string;
+    github_token?: string;
+    start_line?: number;
+    end_line?: number;
+    explain?: boolean;
+  }): Promise<GitHubFileReadResponse> {
+    return handleJson<GitHubFileReadResponse>(
+      await authFetch('/api/mcp/github/file', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(params),
+      }),
+    );
+  },
+
+  async indexGithubRepo(params: {
+    repo_url: string;
+    ref?: string;
+    github_token?: string;
+    path_prefix?: string;
+    max_files?: number;
+    force_reindex?: boolean;
+  }): Promise<GitHubIndexRepoResponse> {
+    return handleJson<GitHubIndexRepoResponse>(
+      await authFetch('/api/mcp/github/index', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(params),
+      }),
+    );
+  },
+
+  async explainGithubRepoStream(
+    params: {
+      repo_url: string;
+      ref?: string;
+      github_token?: string;
+      path_prefix?: string;
+      max_files?: number;
+    },
+    callbacks: {
+      onStatus: (message: string) => void;
+      onStart: (meta: { total_files: number; total_batches: number; repo_full_name: string; ref: string }) => void;
+      onBatch: (batch: {
+        completed_files: number;
+        total_files: number;
+        explanations: GitHubFileExplanation[];
+      }) => void;
+      onDone: (result: GitHubExplainRepoResponse) => void;
+      onError: (message: string) => void;
+    },
+  ): Promise<void> {
+    const resp = await authFetch('/api/mcp/github/explain-repo/stream', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(params),
+    });
+
+    if (!resp.ok || !resp.body) {
+      let msg = `Request failed (${resp.status})`;
+      try {
+        const err = await resp.json();
+        msg = err.detail || msg;
+      } catch {
+        const txt = await resp.text();
+        if (txt) msg = txt;
+      }
+      callbacks.onError(msg);
+      return;
+    }
+
+    const reader = resp.body.getReader();
+    const decoder = new TextDecoder('utf-8');
+    let buffer = '';
+
+    const processFrame = (frame: string) => {
+      const lines = frame.split(/\r?\n/);
+      let eventName = 'message';
+      const dataLines: string[] = [];
+      for (const line of lines) {
+        if (line.startsWith('event:')) eventName = line.slice(6).trim();
+        else if (line.startsWith('data:')) dataLines.push(line.slice(5).trim());
+      }
+      if (dataLines.length === 0) return;
+      try {
+        const parsed = JSON.parse(dataLines.join('\n'));
+        if (eventName === 'status') callbacks.onStatus(String(parsed.message || 'Working...'));
+        else if (eventName === 'start') callbacks.onStart(parsed);
+        else if (eventName === 'batch') callbacks.onBatch(parsed);
+        else if (eventName === 'done') callbacks.onDone(parsed as GitHubExplainRepoResponse);
+        else if (eventName === 'error') callbacks.onError(String(parsed.message || 'Failed to explain repository'));
+      } catch {
+        // Ignore partial frames
+      }
+    };
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const frames = buffer.split('\n\n');
+      buffer = frames.pop() ?? '';
+      for (const frame of frames) {
+        if (frame.trim()) processFrame(frame);
+      }
+    }
+    if (buffer.trim()) processFrame(buffer);
   },
 };

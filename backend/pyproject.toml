@@ -26,6 +26,7 @@ dependencies = [
     "ddgs>=9.0.0",
     "PyJWT>=2.10.0",
     "structlog>=24.4.0",
+    "mcp>=1.6.0",
 ]
 
 [project.optional-dependencies]

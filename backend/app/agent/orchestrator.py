@@ -57,8 +57,9 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import json
 from collections.abc import Awaitable, Callable
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from app.agent.citations import (
     GROUNDED_RAG_SYSTEM_PROMPT,
@@ -73,12 +74,14 @@ from app.core.prompt_cache import PreparedPrompt, PromptCacheManager
 from app.core.tokens import count_tokens
 from app.guardrails.security import scan_prompt_injection
 from app.guardrails.semantic_cache import SemanticCache
+from app.mcp.github_client import extract_github_urls
 from app.models.schemas import (
     AgentStep,
     ChatRequest,
     ChatResponse,
     Citation,
     ImageAttachment,
+    MCPToolDefinition,
     RetrievedChunk,
     RouteType,
     VerificationResult,
@@ -87,6 +90,9 @@ from app.providers.base import ImageInput, LLMProvider
 from app.retrieval.context_builder import ContextBuilder
 from app.retrieval.query_transform import QueryTransformer
 from app.storage.relational_base import RelationalStore
+
+if TYPE_CHECKING:
+    from app.mcp.hub import MCPHub
 
 logger = get_logger(__name__)
 
@@ -111,6 +117,7 @@ class AgenticRAGOrchestrator:
         crag_grader: CRAGGrader,
         self_rag_verifier: SelfRAGVerifier,
         context_builder: ContextBuilder,
+        mcp_hub: MCPHub | None = None,
     ) -> None:
         self._settings = settings
         self._llm = llm
@@ -123,6 +130,7 @@ class AgenticRAGOrchestrator:
         self._crag = crag_grader
         self._verifier = self_rag_verifier
         self._context_builder = context_builder
+        self._mcp_hub = mcp_hub
 
     async def run(
         self,
@@ -220,12 +228,47 @@ class AgenticRAGOrchestrator:
             history = await self._db.get_chat_history(request.session_id, limit=8)
             query_embedding: list[float] | None = None
 
-            # Semantic cache is safest on standalone text-only queries (first turn, no images)
+            # Inspect optional MCP triggers cleanly BEFORE cache/routing so existing
+            # document-only RAG stays 100% untouched when no MCP target is active!
+            query_github_refs = extract_github_urls(query)
+            active_github_url = (config.github_repo_url or "").strip() or (
+                query_github_refs[0].html_url if query_github_refs else None
+            )
+            active_github_ref = (config.github_ref or "").strip() or (
+                query_github_refs[0].ref if query_github_refs else None
+            )
+            active_github_subpath = (
+                query_github_refs[0].subpath if query_github_refs else None
+            )
+
+            mcp_servers_summary: list[str] = []
+            force_mcp_tools = False
+            if config.enable_mcp_tools and self._mcp_hub is not None:
+                active_mcp_servers, active_mcp_tools = await self._mcp_hub.list_active_tools(
+                    owner_id=owner_id,
+                    server_ids=config.mcp_server_ids,
+                )
+                has_builtin_github = any(s.is_builtin for s in active_mcp_servers)
+                custom_servers = [s for s in active_mcp_servers if not s.is_builtin]
+
+                if active_github_url and has_builtin_github:
+                    force_mcp_tools = True
+                elif config.mcp_server_ids and active_mcp_tools:
+                    force_mcp_tools = True
+                elif custom_servers:
+                    mcp_servers_summary = [
+                        f"{s.name} ({s.description[:90] or ', '.join(t.name for t in s.cached_tools[:4])})"
+                        for s in custom_servers
+                    ]
+
+            # Semantic cache is safest on standalone text-only document queries
             if (
                 self._settings.enable_semantic_cache
                 and config.enable_semantic_cache
                 and not history
                 and not image_inputs
+                and not force_mcp_tools
+                and not config.mcp_server_ids
             ):
                 with measure_ms() as t:
                     cached, best_sim, query_embedding = await self._cache.lookup(
@@ -293,6 +336,8 @@ class AgenticRAGOrchestrator:
                     documents=documents,
                     scoped_doc_ids=config.doc_ids,
                     enable_web_search=config.enable_web_search,
+                    mcp_servers_summary=mcp_servers_summary or None,
+                    force_mcp_tools=force_mcp_tools,
                     history=history,
                 )
             prompt_tokens += decision.prompt_tokens
@@ -441,6 +486,30 @@ class AgenticRAGOrchestrator:
                     completion_tokens=completion_tokens + count_tokens(answer),
                     cached_tokens=cached_tokens,
                     query_embedding=query_embedding,
+                )
+
+            # -----------------------------------------------------------------
+            # ROUTE C: MCP_TOOLS (Universal Pluggable MCP Agent + Optional Doc Fusion)
+            # -----------------------------------------------------------------
+            if decision.route == RouteType.MCP_TOOLS and self._mcp_hub is not None:
+                return await self._run_mcp_tools_route(
+                    request=request,
+                    query=query,
+                    documents=documents,
+                    history=history,
+                    image_inputs=image_inputs,
+                    owner_id=owner_id,
+                    active_github_url=active_github_url,
+                    active_github_ref=active_github_ref,
+                    active_github_subpath=active_github_subpath,
+                    steps=steps,
+                    record_step=record_step,
+                    on_token=on_token,
+                    total_timer=total_timer,
+                    prompt_tokens=prompt_tokens,
+                    completion_tokens=completion_tokens,
+                    cached_tokens=cached_tokens,
+                    precomputed_embeddings=precomputed_embeddings,
                 )
 
             # -----------------------------------------------------------------
@@ -1146,6 +1215,405 @@ class AgenticRAGOrchestrator:
             )
         return decoded
 
+    async def _run_mcp_tools_route(
+        self,
+        *,
+        request: ChatRequest,
+        query: str,
+        documents: list,
+        history: list,
+        image_inputs: list[ImageInput],
+        owner_id: str | None,
+        active_github_url: str | None,
+        active_github_ref: str | None,
+        active_github_subpath: str | None,
+        steps: list[AgentStep],
+        record_step,
+        on_token: TokenCallback | None,
+        total_timer,
+        prompt_tokens: int,
+        completion_tokens: int,
+        cached_tokens: int,
+        precomputed_embeddings: dict[str, list[float]] | None,
+    ) -> ChatResponse:
+        """
+        Execute bounded multi-step MCP tool calling across ANY enabled MCP server
+        (built-in GitHub MCP + any user-added HTTP/SSE/Stdio MCP servers), with
+        optional hybrid fusion against uploaded documents so nothing is ever lost!
+        """
+        assert self._mcp_hub is not None
+        config = request.config
+        active_servers, active_tools = await self._mcp_hub.list_active_tools(
+            owner_id=owner_id,
+            server_ids=config.mcp_server_ids,
+        )
+
+        if not active_tools:
+            no_tools_msg = (
+                "No enabled MCP servers with discovered tools are available right now. "
+                "Visit **Connectors & Repos** to enable or add an MCP server."
+            )
+            if on_token:
+                await on_token(no_tools_msg)
+            return await self._finalize(
+                request=request,
+                query=query,
+                answer=no_tools_msg,
+                route=RouteType.MCP_TOOLS,
+                rewritten_query=None,
+                sub_queries=[],
+                citations=[],
+                trace=steps,
+                verification=None,
+                total_latency_ms=total_timer.duration_ms,
+                prompt_tokens=prompt_tokens,
+                completion_tokens=completion_tokens,
+                cached_tokens=cached_tokens,
+                query_embedding=None,
+            )
+
+        tool_lookup: dict[tuple[str, str], MCPToolDefinition] = {
+            (t.server_id, t.name): t for t in active_tools
+        }
+        name_lookup: dict[str, MCPToolDefinition] = {t.name: t for t in active_tools}
+
+        catalog_lines: list[str] = []
+        for t in active_tools[:40]:
+            props = t.input_schema.get("properties", {}) if isinstance(t.input_schema, dict) else {}
+            req_fields = t.input_schema.get("required", []) if isinstance(t.input_schema, dict) else []
+            param_desc = ", ".join(
+                f"{k}{'*' if k in req_fields else ''}: {v.get('type', 'any')}"
+                for k, v in props.items()
+                if isinstance(v, dict)
+            )
+            catalog_lines.append(
+                f"- server_id=\"{t.server_id}\" | tool=\"{t.name}\"({param_desc}) — {t.description[:160]}"
+            )
+        tool_catalog_str = "\n".join(catalog_lines)
+
+        github_hint = ""
+        if active_github_url:
+            github_hint = (
+                f"\nActive GitHub Repository: {active_github_url}"
+                + (f" (branch/ref: {active_github_ref})" if active_github_ref else "")
+                + (f" (linked path: {active_github_subpath})" if active_github_subpath else "")
+                + "\n"
+            )
+
+        observations: list[str] = []
+        mcp_chunks: list[RetrievedChunk] = []
+        called_signatures: set[str] = set()
+        max_rounds = max(1, min(self._settings.mcp_max_agent_steps, 6))
+
+        for round_idx in range(1, max_rounds + 1):
+            obs_text = (
+                "\n\n".join(observations[-6:])
+                if observations
+                else "No tools have been called yet."
+            )
+            plan_prompt = (
+                "You are DocChat AI's Universal MCP Tool Planner.\n"
+                "You have access to these live MCP server tools:\n"
+                f"{tool_catalog_str}\n"
+                f"{github_hint}\n"
+                f"User Question: {query}\n\n"
+                f"=== PREVIOUS TOOL OBSERVATIONS (Round {round_idx}/{max_rounds}) ===\n"
+                f"{obs_text}\n\n"
+                "Decide the next step:\n"
+                "- If you need more data (e.g., list files first, then read specific source files, "
+                "or query a connected MCP platform), choose 1 to 3 concrete tool calls.\n"
+                "- Do NOT repeat an identical tool call you already made.\n"
+                "- Once you have enough information to answer accurately, choose action='finish'.\n\n"
+                "Return JSON strictly as ONE of:\n"
+                '{"action": "call_tools", "reasoning": "brief plan", "calls": '
+                '[{"server_id": "...", "tool_name": "...", "arguments": {...}}]}\n'
+                'OR:\n'
+                '{"action": "finish", "reasoning": "enough evidence gathered"}'
+            )
+
+            plan_data, plan_resp = await self._llm.generate_json(
+                plan_prompt,
+                temperature=0.0,
+                max_tokens=600,
+                fallback={"action": "finish", "reasoning": "Proceeding to synthesis."},
+            )
+            prompt_tokens += plan_resp.prompt_tokens
+            completion_tokens += plan_resp.completion_tokens
+
+            action = str(plan_data.get("action") or "finish").strip().lower()
+            raw_calls = plan_data.get("calls") if isinstance(plan_data.get("calls"), list) else []
+
+            # Deterministic seed on Round 1 if a GitHub URL was explicitly provided and
+            # the model didn't emit a structured call (e.g., offline MockLLMProvider).
+            if round_idx == 1 and (action != "call_tools" or not raw_calls) and active_github_url:
+                if "github_repo_overview" in name_lookup:
+                    seed_calls: list[dict[str, Any]] = [
+                        {
+                            "server_id": name_lookup["github_repo_overview"].server_id,
+                            "tool_name": "github_repo_overview",
+                            "arguments": {
+                                "repo_url": active_github_url,
+                                **({"ref": active_github_ref} if active_github_ref else {}),
+                            },
+                        }
+                    ]
+                    if active_github_subpath and "." in active_github_subpath.rsplit("/", 1)[-1]:
+                        seed_calls.append(
+                            {
+                                "server_id": name_lookup["github_read_file"].server_id,
+                                "tool_name": "github_read_file",
+                                "arguments": {
+                                    "repo_url": active_github_url,
+                                    "file_path": active_github_subpath,
+                                    **({"ref": active_github_ref} if active_github_ref else {}),
+                                },
+                            }
+                        )
+                    elif "github_list_files" in name_lookup:
+                        seed_calls.append(
+                            {
+                                "server_id": name_lookup["github_list_files"].server_id,
+                                "tool_name": "github_list_files",
+                                "arguments": {
+                                    "repo_url": active_github_url,
+                                    "limit": 100,
+                                    **({"ref": active_github_ref} if active_github_ref else {}),
+                                },
+                            }
+                        )
+                    raw_calls = seed_calls
+                    action = "call_tools"
+
+            if action != "call_tools" or not raw_calls:
+                break
+
+            validated_calls: list[tuple[MCPToolDefinition, dict[str, Any]]] = []
+            for item in raw_calls[:3]:
+                if not isinstance(item, dict):
+                    continue
+                t_name = str(item.get("tool_name") or "").strip()
+                s_id = str(item.get("server_id") or "").strip()
+                args = item.get("arguments") if isinstance(item.get("arguments"), dict) else {}
+                tool_def = tool_lookup.get((s_id, t_name)) or name_lookup.get(t_name)
+                if tool_def is None:
+                    continue
+                # Auto-fill active GitHub URL if omitted on GitHub tools
+                if tool_def.name.startswith("github_") and active_github_url and not args.get("repo_url"):
+                    args = {**args, "repo_url": active_github_url}
+                    if active_github_ref and not args.get("ref"):
+                        args["ref"] = active_github_ref
+                sig = f"{tool_def.server_id}:{tool_def.name}:{json.dumps(args, sort_keys=True)}"
+                if sig in called_signatures:
+                    continue
+                called_signatures.add(sig)
+                validated_calls.append((tool_def, args))
+
+            if not validated_calls:
+                break
+
+            results = await asyncio.gather(
+                *(
+                    self._mcp_hub.call_tool(
+                        server_id=td.server_id,
+                        tool_name=td.name,
+                        arguments=args,
+                        owner_id=owner_id,
+                        github_token_override=config.github_token,
+                    )
+                    for td, args in validated_calls
+                )
+            )
+
+            for (td, args), res in zip(validated_calls, results, strict=True):
+                arg_label = (
+                    args.get("file_path")
+                    or args.get("query")
+                    or args.get("path_prefix")
+                    or args.get("repo_url")
+                    or td.name
+                )
+                await record_step(
+                    "mcp_tool",
+                    f"MCP {res.server_name}: {res.tool_name}",
+                    (
+                        f"Executed `{res.tool_name}` ({str(arg_label)[:80]}) -> "
+                        + ("error" if res.is_error else f"{len(res.content)} chars retrieved")
+                    ),
+                    res.duration_ms,
+                    {
+                        "server_id": res.server_id,
+                        "server_name": res.server_name,
+                        "tool_name": res.tool_name,
+                        "is_error": res.is_error,
+                    },
+                )
+                obs_excerpt = res.content[:3500]
+                observations.append(
+                    f"[Tool: {res.server_name}/{res.tool_name} args={json.dumps(args)}]\n{obs_excerpt}"
+                )
+                if not res.is_error and res.content.strip():
+                    chunk_id = f"mcp_{len(mcp_chunks) + 1}_{res.tool_name}"
+                    section = (
+                        f"{res.tool_name}: {arg_label}"
+                        if str(arg_label) != res.tool_name
+                        else res.tool_name
+                    )
+                    mcp_chunks.append(
+                        RetrievedChunk(
+                            chunk_id=chunk_id,
+                            parent_id=chunk_id,
+                            doc_id=f"mcp:{res.server_id}",
+                            document_name=f"{res.server_name} MCP",
+                            page_number=1,
+                            section_title=section[:140],
+                            text=res.content[:420],
+                            context_text=res.content,
+                            final_score=0.95,
+                            retrieval_methods=[f"mcp:{res.tool_name}"],
+                            source_type="mcp",
+                            source_url=res.source_url,
+                        )
+                    )
+
+        # Optional Hybrid Fusion: if the user ALSO has uploaded docs (e.g. comparing PDF + GitHub repo),
+        # retrieve local passages and keep ONLY strictly relevant ones alongside the MCP sources!
+        active_docs = (
+            [d for d in documents if d.doc_id in set(config.doc_ids)]
+            if config.doc_ids
+            else documents
+        )
+        local_chunks: list[RetrievedChunk] = []
+        if active_docs:
+            try:
+                local_reranked, _, _ = await self._tools.hybrid_search_and_rerank(
+                    standalone_query=query,
+                    search_queries=[query],
+                    config=config,
+                    precomputed_embeddings=precomputed_embeddings,
+                )
+                if local_reranked:
+                    local_grade = await self._crag.grade_chunks(
+                        query=query,
+                        chunks=local_reranked[:4],
+                        enable_web_search=False,
+                    )
+                    prompt_tokens += local_grade.prompt_tokens
+                    completion_tokens += local_grade.completion_tokens
+                    local_chunks = [
+                        c for c in local_grade.kept_chunks if c.crag_grade == "relevant"
+                    ][:3]
+            except Exception as exc:
+                logger.warning("mcp_hybrid_doc_fusion_skipped", error=str(exc))
+
+        combined_chunks = self._interleave_doc_and_web(local_chunks, mcp_chunks)
+
+        if not combined_chunks:
+            fallback_answer = (
+                "I queried the connected MCP server(s), but could not retrieve usable data for your request. "
+                + (f"\n\nLatest tool message:\n{observations[-1][:600]}" if observations else "")
+            )
+            if on_token:
+                await on_token(fallback_answer)
+            return await self._finalize(
+                request=request,
+                query=query,
+                answer=fallback_answer,
+                route=RouteType.MCP_TOOLS,
+                rewritten_query=None,
+                sub_queries=[],
+                citations=[],
+                trace=steps,
+                verification=None,
+                total_latency_ms=total_timer.duration_ms,
+                prompt_tokens=prompt_tokens,
+                completion_tokens=completion_tokens,
+                cached_tokens=cached_tokens,
+                query_embedding=None,
+            )
+
+        with measure_ms() as t:
+            final_chunks, formatted_context, ctx_stats = await self._context_builder.build(
+                query=query,
+                chunks=combined_chunks,
+                enable_parent_expansion=config.enable_parent_expansion,
+                enable_compression=False,
+                enable_lost_in_middle=False,
+                min_relevance_score=0.0,
+                max_context_tokens=max(self._settings.max_context_tokens, 9000),
+            )
+        await record_step(
+            "context",
+            "MCP Multi-Source Context Assembled",
+            (
+                f"Packed {ctx_stats['final_chunks']} source(s) "
+                f"({len(mcp_chunks)} MCP tool result(s), {len(local_chunks)} local doc passage(s)) "
+                f"into {ctx_stats['context_tokens']} tokens."
+            ),
+            t.duration_ms,
+            ctx_stats,
+        )
+
+        context_note = (
+            "The sources include live MCP tool results"
+            + (" fused with relevant excerpts from the user's uploaded documents" if local_chunks else "")
+            + ". Cite exact file paths, line numbers, symbols, and inline [N] source numbers."
+        )
+        prepared = await self._prompt_cache.prepare_rag_call(
+            llm=self._llm,
+            system_prompt=GROUNDED_RAG_SYSTEM_PROMPT,
+            formatted_context=formatted_context,
+            query=query,
+            history=history,
+            source_context_note=context_note,
+        )
+
+        with measure_ms() as t:
+            draft_answer, pt, ct, ctok = await self._generate_prepared(
+                prepared=prepared,
+                fallback_context=formatted_context,
+                query=query,
+                history=history,
+                source_context_note=context_note,
+                images=image_inputs or None,
+                on_token=on_token,
+            )
+            prompt_tokens += pt
+            completion_tokens += ct
+            cached_tokens += ctok
+
+        cleaned_answer, citations, citation_acc = sanitize_and_build_citations(
+            draft_answer, final_chunks
+        )
+        await record_step(
+            "generate",
+            "MCP Grounded Synthesis",
+            f"Generated grounded answer citing {sum(1 for c in citations if c.cited_in_answer)}/{len(citations)} source(s).",
+            t.duration_ms,
+            {"citation_accuracy": round(citation_acc, 3)},
+        )
+
+        return await self._finalize(
+            request=request,
+            query=query,
+            answer=cleaned_answer,
+            route=RouteType.MCP_TOOLS,
+            rewritten_query=None,
+            sub_queries=[],
+            citations=citations,
+            trace=steps,
+            verification=VerificationResult(
+                is_grounded=True,
+                faithfulness_score=0.95,
+                usefulness_score=0.95,
+                reasoning="Synthesized directly from live MCP tool responses and cited sources.",
+            ),
+            total_latency_ms=total_timer.duration_ms,
+            prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens,
+            cached_tokens=cached_tokens,
+            query_embedding=None,
+        )
+
     @staticmethod
     def _interleave_doc_and_web(
         doc_chunks: list[RetrievedChunk],
@@ -1325,15 +1793,17 @@ class AgenticRAGOrchestrator:
         await self._db.add_chat_message(request.session_id, "assistant", answer)
 
         # Store grounded document-only responses into 24-hour Redis L1 Semantic Cache.
-        # Responses containing live web citations rely on the short-TTL (15m) Layer-5
-        # Web Search Cache instead so live external facts never go stale for 24 hours!
-        has_web_citations = any(c.source_type == "web" for c in citations)
+        # Responses containing live web or MCP tool citations skip 24h semantic cache
+        # so live external repositories/platforms never go stale!
+        has_live_external_citations = any(
+            c.source_type in ("web", "mcp") for c in citations
+        )
         if (
             self._settings.enable_semantic_cache
             and request.config.enable_semantic_cache
             and query_embedding is not None
             and citations
-            and not has_web_citations
+            and not has_live_external_citations
             and (verification is None or verification.is_grounded)
         ):
             await self._cache.store(

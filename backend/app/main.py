@@ -36,6 +36,7 @@ from app.api.routes_auth import router as auth_router
 from app.api.routes_chat import router as chat_router
 from app.api.routes_documents import router as documents_router
 from app.api.routes_eval import router as eval_router
+from app.api.routes_mcp import router as mcp_router
 from app.api.routes_speech import router as speech_router
 from app.api.routes_summarize import router as summarize_router
 from app.core.config import Settings, get_settings
@@ -132,6 +133,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(chat_router)
     app.include_router(summarize_router)
     app.include_router(speech_router)
+    app.include_router(mcp_router)
     app.include_router(eval_router)
 
     @app.get("/health", tags=["Health"])

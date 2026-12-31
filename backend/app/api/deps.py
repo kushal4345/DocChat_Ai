@@ -39,6 +39,9 @@ from app.core.prompt_cache import PromptCacheManager
 from app.evaluation.evaluator import RAGEvaluator
 from app.guardrails.semantic_cache import SemanticCache
 from app.ingestion.pipeline import IngestionPipeline
+from app.mcp.github_client import GitHubRepoClient
+from app.mcp.hub import MCPHub
+from app.mcp.repo_explainer import GitHubRepoExplainer
 from app.providers.base import EmbeddingProvider, LLMProvider
 from app.providers.cached_embed import CachedEmbeddingProvider
 from app.providers.factory import (
@@ -83,6 +86,9 @@ class ServiceContainer:
     summarizer: SummarizationEngine
     orchestrator: AgenticRAGOrchestrator
     speech: SarvamSpeechService
+    github_client: GitHubRepoClient
+    mcp_hub: MCPHub
+    repo_explainer: GitHubRepoExplainer
     evaluator: RAGEvaluator
 
     @property
@@ -201,6 +207,24 @@ def build_service_container(settings: Settings) -> ServiceContainer:
         summarizer=summarizer,
         web_search_service=web_search,
     )
+    github_client = GitHubRepoClient(
+        default_token=settings.github_token,
+        cache_ttl_seconds=settings.github_cache_ttl_seconds,
+        max_repo_mb=settings.github_max_repo_mb,
+    )
+    mcp_hub = MCPHub(
+        settings=settings,
+        db_store=db_store,
+        github_client=github_client,
+    )
+    repo_explainer = GitHubRepoExplainer(
+        settings=settings,
+        github_client=github_client,
+        llm=llm,
+        fast_llm=fast_llm,
+        redis_store=redis_store,
+        ingestion=ingestion,
+    )
     orchestrator = AgenticRAGOrchestrator(
         settings=settings,
         llm=llm,
@@ -213,6 +237,7 @@ def build_service_container(settings: Settings) -> ServiceContainer:
         crag_grader=CRAGGrader(fast_llm),
         self_rag_verifier=SelfRAGVerifier(llm),
         context_builder=context_builder,
+        mcp_hub=mcp_hub,
     )
     speech = SarvamSpeechService(settings=settings)
     evaluator = RAGEvaluator(orchestrator=orchestrator, llm=llm)
@@ -237,6 +262,9 @@ def build_service_container(settings: Settings) -> ServiceContainer:
         summarizer=summarizer,
         orchestrator=orchestrator,
         speech=speech,
+        github_client=github_client,
+        mcp_hub=mcp_hub,
+        repo_explainer=repo_explainer,
         evaluator=evaluator,
     )
 

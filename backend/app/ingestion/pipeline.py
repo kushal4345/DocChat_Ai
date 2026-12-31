@@ -240,6 +240,105 @@ class IngestionPipeline:
             owner_id=owner_id,
         )
 
+    async def ingest_parsed_pages(
+        self,
+        *,
+        filename: str,
+        file_type: str,
+        pages: list[ParsedPage],
+        content_hash: str,
+        file_size_bytes: int,
+        chunking_strategy: ChunkingStrategy | None = None,
+        contextual_enrichment: bool | None = None,
+        force_reindex: bool = False,
+        owner_id: str | None = None,
+    ) -> IngestionResult:
+        """
+        Ingest pre-parsed pages (such as a GitHub repository's source files or
+        structured external MCP content) cleanly through the tri-store RAG pipeline.
+        """
+        with measure_ms() as timer:
+            if not pages:
+                raise ValueError(f"No readable pages provided for '{filename}'.")
+
+            existing = await self._db.find_document_by_hash(
+                content_hash, owner_id=owner_id
+            )
+            if existing is not None and not force_reindex:
+                return IngestionResult(
+                    document=existing,
+                    deduplicated=True,
+                    warnings=["Identical source already indexed; reused existing index."],
+                    duration_ms=timer.duration_ms,
+                )
+            if existing is not None and force_reindex:
+                await self.delete_document(existing.doc_id)
+
+            warnings: list[str] = []
+            if self._settings.enable_prompt_injection_guard:
+                for page in pages:
+                    check = scan_prompt_injection(page.text, neutralize=True)
+                    if not check.is_safe:
+                        page.text = check.sanitized_text
+                        warnings.append(
+                            f"Section {page.page_number}: neutralized suspicious prompt-injection text."
+                        )
+
+            strategy = chunking_strategy or ChunkingStrategy(
+                self._settings.default_chunking_strategy
+            )
+            use_context = (
+                self._settings.enable_contextual_enrichment
+                if contextual_enrichment is None
+                else contextual_enrichment
+            )
+            doc_id = f"doc_{uuid.uuid4().hex[:12]}"
+
+            parents, children = await chunk_document(
+                doc_id=doc_id,
+                document_name=filename,
+                pages=pages,
+                strategy=strategy,
+                child_chunk_size=self._settings.child_chunk_size,
+                child_chunk_overlap=self._settings.child_chunk_overlap,
+                parent_chunk_size=self._settings.parent_chunk_size,
+                parent_chunk_overlap=self._settings.parent_chunk_overlap,
+                contextual_enrichment=use_context,
+                embedding_provider=self._embeddings,
+            )
+            if not children:
+                raise ValueError(f"Chunking produced zero chunks for '{filename}'.")
+
+            enriched_texts = [c.enriched_text for c in children]
+            vectors = await self._embeddings.embed_texts(enriched_texts)
+            total_tokens = sum(p.token_count for p in parents)
+
+            doc_record = DocumentRecord(
+                doc_id=doc_id,
+                filename=filename,
+                file_type=file_type.lstrip(".") or "repo",
+                content_hash=content_hash,
+                file_size_bytes=file_size_bytes,
+                page_count=len(pages),
+                parent_chunk_count=len(parents),
+                child_chunk_count=len(children),
+                total_tokens=total_tokens,
+                chunking_strategy=strategy,
+                contextual_enrichment=use_context,
+                owner_id=owner_id,
+            )
+
+            await self._vectors.upsert_chunks(children, vectors)
+            await self._bm25.add_chunks(children)
+            await self._db.save_document_and_chunks(doc_record, parents, children)
+
+        return IngestionResult(
+            document=doc_record,
+            deduplicated=False,
+            warnings=warnings,
+            duration_ms=timer.duration_ms,
+        )
+
     async def delete_document(self, doc_id: str) -> bool:
         """Remove a document cleanly from Qdrant, BM25, and Neon Postgres (bumping cache version)."""
         await self._vectors.delete_by_doc_id(doc_id)
