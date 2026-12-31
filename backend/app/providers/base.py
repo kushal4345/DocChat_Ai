@@ -1,16 +1,17 @@
 """
 ===============================================================================
-ABSTRACT AI PROVIDER INTERFACES (LLM + Embeddings)
+ABSTRACT AI PROVIDER INTERFACES (LLM + Embeddings + Prompt Caching Support)
 ===============================================================================
 Production Engineering Note:
 Never couple your RAG pipeline directly to a single vendor SDK (e.g. OpenAI or
 Gemini). Vendor APIs change, pricing shifts, and enterprise users often want
-to swap between Gemini, OpenAI, and self-hosted Ollama without touching a single
-line of retrieval or agentic code.
+to swap between Gemini, Groq, OpenAI, and self-hosted Ollama without touching
+a single line of retrieval or agentic code.
 
 These two tiny abstract base classes (`LLMProvider` and `EmbeddingProvider`)
-decouple the ENTIRE RAG engine from any specific model vendor AND make unit
-testing 100% deterministic via `MockLLMProvider` + `LocalEmbeddingProvider`.
+decouple the ENTIRE RAG engine from any specific model vendor, expose first-class
+**Prompt Caching** hooks (`cached_content` + `cached_tokens` accounting), AND
+make unit testing 100% deterministic via `MockLLMProvider` + `LocalEmbeddingProvider`.
 ===============================================================================
 """
 
@@ -26,11 +27,12 @@ from typing import Any
 
 @dataclass
 class LLMResponse:
-    """Standardized return object from any LLM backend, including token usage."""
+    """Standardized return object from any LLM backend, including KV-cache token savings."""
 
     content: str
     prompt_tokens: int = 0
     completion_tokens: int = 0
+    cached_tokens: int = 0
     model: str = ""
     raw: dict[str, Any] = field(default_factory=dict)
 
@@ -41,7 +43,7 @@ class LLMProvider(ABC):
     @property
     @abstractmethod
     def provider_name(self) -> str:
-        """Human-readable provider identifier (e.g. 'gemini', 'openai', 'mock')."""
+        """Human-readable provider identifier (e.g. 'gemini', 'groq', 'openai', 'mock')."""
 
     @property
     @abstractmethod
@@ -57,8 +59,9 @@ class LLMProvider(ABC):
         temperature: float | None = None,
         max_tokens: int | None = None,
         json_mode: bool = False,
+        cached_content: str | None = None,
     ) -> LLMResponse:
-        """Generate a complete response asynchronously."""
+        """Generate a complete response asynchronously (optionally referencing an explicit KV cache)."""
 
     @abstractmethod
     async def stream(
@@ -68,10 +71,25 @@ class LLMProvider(ABC):
         system_prompt: str | None = None,
         temperature: float | None = None,
         max_tokens: int | None = None,
+        cached_content: str | None = None,
     ) -> AsyncIterator[str]:
         """Yield generated text tokens incrementally for real-time SSE streaming."""
         if False:  # pragma: no cover - typing helper for AsyncIterator
             yield ""
+
+    async def create_context_cache(
+        self,
+        *,
+        system_prompt: str,
+        static_context: str,
+        ttl_seconds: int = 3600,
+    ) -> str | None:
+        """
+        Optional hook for providers that support Explicit Server-Side Context Caching
+        (e.g., Gemini `caches.create`). Providers that rely on automatic implicit KV
+        prefix caching (OpenAI, Groq, Ollama) simply inherit this `None` no-op.
+        """
+        return None
 
     async def generate_json(
         self,
@@ -81,6 +99,7 @@ class LLMProvider(ABC):
         temperature: float = 0.0,
         max_tokens: int = 1024,
         fallback: dict[str, Any] | None = None,
+        cached_content: str | None = None,
     ) -> tuple[dict[str, Any], LLMResponse]:
         """
         Ask the LLM for structured JSON output and parse it defensively.
@@ -98,6 +117,7 @@ class LLMProvider(ABC):
             temperature=temperature,
             max_tokens=max_tokens,
             json_mode=True,
+            cached_content=cached_content,
         )
         parsed = extract_json_object(response.content)
         if parsed is None:

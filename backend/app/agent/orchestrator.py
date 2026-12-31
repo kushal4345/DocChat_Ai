@@ -1,34 +1,35 @@
 """
 ===============================================================================
-AGENTIC RAG STATE-MACHINE ORCHESTRATOR (ReAct + CRAG + Self-RAG + Streaming)
+AGENTIC RAG STATE-MACHINE ORCHESTRATOR (ReAct + CRAG + Self-RAG + Prompt Cache)
 ===============================================================================
 RAG Learning Note:
-This is the central brain connecting EVERY RAG concept in DocChat AI into one
-explicit, auditable, non-black-box state machine:
+This is the central brain connecting EVERY RAG & performance concept in DocChat
+AI into one explicit, auditable, non-black-box state machine:
 
   USER QUERY
       │
       ▼
-  [1] Guardrail Check       -> Block direct prompt-injection attempts
+  [1] Guardrail Check         -> Block direct prompt-injection attempts
       │
       ▼
-  [2] Semantic Cache Lookup -> Cosine >= 0.95 & same corpus_version? Instant hit!
-      │
+  [2] Redis L1 Semantic Cache -> Cosine >= 0.95 & same Neon corpus_version?
+      │                          Instant hit! On miss, REUSE query_embedding!
       ▼
-  [3] Adaptive Router       -> Classify intent:
-      ├── direct_answer     -> Respond without unnecessary retrieval
-      ├── summarize_doc     -> Invoke Map-Reduce / Query-Focused Summarizer tool
-      ├── compare_docs      -> Balanced per-document Hybrid Search + Synthesis
+  [3] Adaptive Router (Fast)  -> Classify intent on lightweight model:
+      ├── direct_answer       -> Respond without unnecessary retrieval
+      ├── summarize_doc       -> Invoke Map-Reduce / Query-Focused Summarizer
+      ├── compare_docs        -> Balanced per-document Hybrid Search + Synthesis
       └── simple_rag / multi_hop_rag:
             │
             ▼
-        [4] Query Transform -> Conversational Rewrite + Multi-Query / Decompose / HyDE
+        [4] Query Transform   -> Conversational Rewrite + Multi-Query / HyDE
             │
             ▼
         [5] Iterative CRAG Loop (bounded by `max_agent_iterations`):
-            ├── Hybrid Search (Dense Qdrant + Sparse BM25 + Weighted RRF)
+            ├── Hybrid Search (Dense Qdrant + Sparse BM25 + Weighted RRF,
+            │                  reusing Semantic Cache query vector!)
             ├── Cross-Encoder Reranking (FlashRank / LLM / Lexical) + MMR
-            └── CRAG Relevance Grader:
+            └── CRAG Relevance Grader (Fast LLM):
                 └── Weak evidence? -> Refine/Step-Back query & RE-RETRIEVE!
             │
             ▼
@@ -36,17 +37,19 @@ explicit, auditable, non-black-box state machine:
                                    Lost-in-the-Middle Reordering + Token Budget
             │
             ▼
-        [7] Grounded Generation -> Stream tokens with strict `[1]`, `[2]` citations
+        [7] Prompt-Cached Grounded Generation ->
+            Prefix-stable `[SYSTEM + SOURCES]` FIRST (implicit KV prefix cache
+            + Gemini explicit context cache via Redis!), dynamic history + query
+            LAST, with strict `[1]`, `[2]` citations & `cached_tokens` tracking!
             │
             ▼
-        [8] Self-RAG Verifier   -> Check Faithfulness & Usefulness:
-            └── Hallucination found? -> Strict Grounded Regeneration!
+        [8] Self-RAG Verifier -> Check Faithfulness & Usefulness:
+            └── Hallucination found? -> Strict Grounded Regeneration
+                                        (100% KV Prefix Cache HIT on sources!)
             │
             ▼
-        [9] Persist Memory, Update Semantic Cache, Record Telemetry Trace!
-
-Every single step emits a live `AgentStep` event via `on_step` so the frontend
-can animate the entire RAG pipeline in real time!
+        [9] Persist Memory (Neon Postgres), Update Redis Semantic Cache,
+            Record Telemetry Trace (including `cached_tokens` savings)!
 ===============================================================================
 """
 
@@ -57,7 +60,6 @@ from typing import Any
 
 from app.agent.citations import (
     GROUNDED_RAG_SYSTEM_PROMPT,
-    build_rag_generation_prompt,
     sanitize_and_build_citations,
 )
 from app.agent.grader import CRAGGrader, SelfRAGVerifier
@@ -65,6 +67,7 @@ from app.agent.router import QueryRouter
 from app.agent.tools import AgentToolbelt
 from app.core.config import Settings
 from app.core.logging import get_logger, measure_ms
+from app.core.prompt_cache import PreparedPrompt, PromptCacheManager
 from app.core.tokens import count_tokens
 from app.guardrails.security import scan_prompt_injection
 from app.guardrails.semantic_cache import SemanticCache
@@ -80,7 +83,7 @@ from app.models.schemas import (
 from app.providers.base import LLMProvider
 from app.retrieval.context_builder import ContextBuilder
 from app.retrieval.query_transform import QueryTransformer
-from app.storage.sqlite_store import SQLiteStore
+from app.storage.relational_base import RelationalStore
 
 logger = get_logger(__name__)
 
@@ -96,8 +99,9 @@ class AgenticRAGOrchestrator:
         *,
         settings: Settings,
         llm: LLMProvider,
-        sqlite_store: SQLiteStore,
+        db_store: RelationalStore,
         semantic_cache: SemanticCache,
+        prompt_cache: PromptCacheManager,
         router: QueryRouter,
         query_transformer: QueryTransformer,
         toolbelt: AgentToolbelt,
@@ -107,8 +111,9 @@ class AgenticRAGOrchestrator:
     ) -> None:
         self._settings = settings
         self._llm = llm
-        self._sqlite = sqlite_store
+        self._db = db_store
         self._cache = semantic_cache
+        self._prompt_cache = prompt_cache
         self._router = router
         self._transformer = query_transformer
         self._tools = toolbelt
@@ -127,6 +132,7 @@ class AgenticRAGOrchestrator:
         steps: list[AgentStep] = []
         prompt_tokens = 0
         completion_tokens = 0
+        cached_tokens = 0
 
         async def record_step(
             stage: str,
@@ -187,12 +193,12 @@ class AgenticRAGOrchestrator:
                 )
 
             # -----------------------------------------------------------------
-            # STEP 2: Load Conversation Memory & Check Semantic Cache
+            # STEP 2: Load Conversation Memory (Neon Postgres) & Redis Semantic Cache
             # -----------------------------------------------------------------
-            history = await self._sqlite.get_chat_history(request.session_id, limit=8)
+            history = await self._db.get_chat_history(request.session_id, limit=8)
             query_embedding: list[float] | None = None
 
-            # Semantic cache is safest on standalone queries (or first turn)
+            # Semantic cache is safest on standalone queries (first turn)
             if (
                 self._settings.enable_semantic_cache
                 and config.enable_semantic_cache
@@ -205,7 +211,7 @@ class AgenticRAGOrchestrator:
                 if cached is not None:
                     await record_step(
                         "cache",
-                        "Semantic Cache Hit",
+                        "Redis Semantic Cache Hit",
                         f"Matched cached query with cosine similarity {best_sim:.3f} — served at 0 LLM cost!",
                         t.duration_ms,
                         {"similarity": best_sim},
@@ -216,11 +222,11 @@ class AgenticRAGOrchestrator:
                     cached.cache_hit = True
                     cached.total_latency_ms = total_timer.duration_ms
                     cached.trace = [*steps, *cached.trace]
-                    await self._sqlite.add_chat_message(request.session_id, "user", query)
-                    await self._sqlite.add_chat_message(
+                    await self._db.add_chat_message(request.session_id, "user", query)
+                    await self._db.add_chat_message(
                         request.session_id, "assistant", cached.answer
                     )
-                    await self._sqlite.log_query_trace(
+                    await self._db.log_query_trace(
                         session_id=request.session_id,
                         query=query,
                         route=cached.route.value,
@@ -228,6 +234,7 @@ class AgenticRAGOrchestrator:
                         total_latency_ms=total_timer.duration_ms,
                         prompt_tokens=0,
                         completion_tokens=0,
+                        cached_tokens=0,
                         faithfulness_score=(
                             cached.verification.faithfulness_score
                             if cached.verification
@@ -239,11 +246,20 @@ class AgenticRAGOrchestrator:
 
                 await record_step(
                     "cache",
-                    "Semantic Cache Miss",
-                    f"Best prior cosine similarity was {best_sim:.3f} (< {self._settings.semantic_cache_threshold}). Running live pipeline.",
+                    "Redis Semantic Cache Miss",
+                    (
+                        f"Best prior cosine similarity was {best_sim:.3f} "
+                        f"(< {self._settings.semantic_cache_threshold}). "
+                        "Reusing query embedding for Dense Search."
+                    ),
                     t.duration_ms,
-                    {"best_similarity": best_sim},
+                    {"best_similarity": best_sim, "embedding_reused": True},
                 )
+
+            # Build reusable embedding dictionary so HybridRetriever skips re-embedding!
+            precomputed_embeddings: dict[str, list[float]] | None = (
+                {query: query_embedding} if query_embedding is not None else None
+            )
 
             # -----------------------------------------------------------------
             # STEP 3: Adaptive Query Routing
@@ -280,13 +296,14 @@ class AgenticRAGOrchestrator:
                         f"User message: {query}\n"
                         "Respond concisely and helpfully as DocChat AI."
                     )
-                    answer = await self._generate_with_optional_stream(
+                    answer, pt, ct, ctok = await self._generate_with_optional_stream(
                         prompt=direct_prompt,
                         system_prompt="You are DocChat AI, a helpful document chat and RAG learning assistant.",
                         on_token=on_token,
                     )
-                    prompt_tokens += count_tokens(direct_prompt)
-                    completion_tokens += count_tokens(answer)
+                    prompt_tokens += pt
+                    completion_tokens += ct
+                    cached_tokens += ctok
 
                 await record_step(
                     "generate",
@@ -307,6 +324,7 @@ class AgenticRAGOrchestrator:
                     total_latency_ms=total_timer.duration_ms,
                     prompt_tokens=prompt_tokens,
                     completion_tokens=completion_tokens,
+                    cached_tokens=cached_tokens,
                     query_embedding=None,
                 )
 
@@ -338,7 +356,6 @@ class AgenticRAGOrchestrator:
                     },
                 )
 
-                # Create lightweight section-level citations from the summarized doc
                 parents = await self._tools.read_document_sections(
                     summary.doc_id, max_sections=5
                 )
@@ -376,6 +393,7 @@ class AgenticRAGOrchestrator:
                     total_latency_ms=total_timer.duration_ms,
                     prompt_tokens=prompt_tokens + summary.total_tokens_processed,
                     completion_tokens=completion_tokens + count_tokens(answer),
+                    cached_tokens=cached_tokens,
                     query_embedding=query_embedding,
                 )
 
@@ -448,6 +466,7 @@ class AgenticRAGOrchestrator:
                             search_queries=active_queries,
                             config=config,
                             hyde_passage=active_hyde,
+                            precomputed_embeddings=precomputed_embeddings,
                         )
 
                     await record_step(
@@ -458,6 +477,7 @@ class AgenticRAGOrchestrator:
                             f"BM25={s_diag['bm25_hits']} hits, Hybrid consensus={s_diag['hybrid_consensus_chunks']} -> "
                             f"Reranker ({r_diag['backend_used']}) selected {len(reranked)} chunks"
                             + (" with MMR" if r_diag.get("mmr_applied") else "")
+                            + (" [Reused Q-Vec]" if s_diag.get("reused_query_embedding") else "")
                         ),
                         t.duration_ms,
                         {"search": s_diag, "rerank": r_diag},
@@ -569,36 +589,46 @@ class AgenticRAGOrchestrator:
                     total_latency_ms=total_timer.duration_ms,
                     prompt_tokens=prompt_tokens,
                     completion_tokens=completion_tokens,
+                    cached_tokens=cached_tokens,
                     query_embedding=None,
                 )
 
             # -----------------------------------------------------------------
-            # STEP 7: Grounded Generation with Inline `[1]`, `[2]` Citations
+            # STEP 7: Prompt-Cached Grounded Generation with `[1]`, `[2]` Citations
             # -----------------------------------------------------------------
-            gen_prompt = build_rag_generation_prompt(
-                query=transformed.standalone_query,
+            prepared: PreparedPrompt = await self._prompt_cache.prepare_rag_call(
+                llm=self._llm,
+                system_prompt=GROUNDED_RAG_SYSTEM_PROMPT,
                 formatted_context=formatted_context,
+                query=transformed.standalone_query,
                 history=history,
             )
             with measure_ms() as t:
-                # If Self-RAG is OFF, stream directly to the user for lowest TTFT!
-                # If Self-RAG is ON and streaming, we still stream tokens immediately
-                # and emit a verified revision note only if hallucination is caught.
-                draft_answer = await self._generate_with_optional_stream(
-                    prompt=gen_prompt,
-                    system_prompt=GROUNDED_RAG_SYSTEM_PROMPT,
+                draft_answer, pt, ct, ctok = await self._generate_prepared(
+                    prepared=prepared,
+                    fallback_context=formatted_context,
+                    query=transformed.standalone_query,
+                    history=history,
                     on_token=on_token if not config.enable_self_rag else None,
                 )
-                prompt_tokens += count_tokens(GROUNDED_RAG_SYSTEM_PROMPT) + count_tokens(
-                    gen_prompt
-                )
-                completion_tokens += count_tokens(draft_answer)
+                prompt_tokens += pt
+                completion_tokens += ct
+                cached_tokens += ctok
 
             await record_step(
                 "generate",
                 "Grounded Citation Generation",
-                f"Generated cited draft ({count_tokens(draft_answer)} tokens) from {len(final_chunks)} sources.",
+                (
+                    f"Generated cited draft ({ct} tokens) from {len(final_chunks)} sources | "
+                    f"Prompt cache={prepared.strategy}"
+                    + (f" ({ctok} cached tokens saved!)" if ctok > 0 else "")
+                ),
                 t.duration_ms,
+                {
+                    "prompt_cache_strategy": prepared.strategy,
+                    "static_prefix_tokens": prepared.static_prefix_tokens,
+                    "cached_tokens": ctok,
+                },
             )
 
             # -----------------------------------------------------------------
@@ -619,6 +649,8 @@ class AgenticRAGOrchestrator:
 
                 if not verification.is_grounded:
                     # Hallucination caught -> strict grounded regeneration!
+                    # Because `[SYSTEM + RETRIEVED SOURCES + HISTORY]` stays at
+                    # Token 0, this regeneration hits our Prompt Cache cleanly!
                     regen_note = (
                         verification.reasoning
                         + (
@@ -628,20 +660,27 @@ class AgenticRAGOrchestrator:
                             else ""
                         )
                     )
-                    regen_prompt = build_rag_generation_prompt(
-                        query=transformed.standalone_query,
+                    regen_prepared = await self._prompt_cache.prepare_rag_call(
+                        llm=self._llm,
+                        system_prompt=GROUNDED_RAG_SYSTEM_PROMPT,
                         formatted_context=formatted_context,
+                        query=transformed.standalone_query,
                         history=history,
                         strict_regeneration_note=regen_note,
                     )
-                    regen_resp = await self._llm.generate(
-                        regen_prompt,
-                        system_prompt=GROUNDED_RAG_SYSTEM_PROMPT,
+                    regen_answer, rpt, rct, rctok = await self._generate_prepared(
+                        prepared=regen_prepared,
+                        fallback_context=formatted_context,
+                        query=transformed.standalone_query,
+                        history=history,
+                        strict_regeneration_note=regen_note,
                         temperature=0.0,
+                        on_token=None,
                     )
-                    final_answer = regen_resp.content.strip()
-                    prompt_tokens += regen_resp.prompt_tokens
-                    completion_tokens += regen_resp.completion_tokens
+                    final_answer = regen_answer
+                    prompt_tokens += rpt
+                    completion_tokens += rct
+                    cached_tokens += rctok
                     verification.regenerated = True
 
                     # Re-verify regenerated answer
@@ -710,25 +749,98 @@ class AgenticRAGOrchestrator:
             total_latency_ms=total_timer.duration_ms,
             prompt_tokens=prompt_tokens,
             completion_tokens=completion_tokens,
+            cached_tokens=cached_tokens,
             query_embedding=query_embedding,
         )
+
+    async def _generate_prepared(
+        self,
+        *,
+        prepared: PreparedPrompt,
+        fallback_context: str,
+        query: str,
+        history: list,
+        strict_regeneration_note: str | None = None,
+        temperature: float | None = None,
+        on_token: TokenCallback | None = None,
+    ) -> tuple[str, int, int, int]:
+        """
+        Execute generation using `PreparedPrompt`. If an explicit server-side
+        `cached_content` handle ever expired mid-flight, seamlessly falls back
+        to a full prefix-stable prompt so chat NEVER fails!
+        """
+        try:
+            text, pt, ct, ctok = await self._generate_with_optional_stream(
+                prompt=prepared.prompt,
+                system_prompt=prepared.system_prompt,
+                cached_content=prepared.cached_content,
+                temperature=temperature,
+                on_token=on_token,
+            )
+            # If streaming used an explicit context cache, account for cached prefix
+            if on_token is not None and prepared.cached_content and ctok == 0:
+                ctok = prepared.static_prefix_tokens
+                pt += prepared.static_prefix_tokens
+            return text, pt, ct, ctok
+        except Exception as exc:
+            if not prepared.cached_content:
+                raise
+            logger.warning(
+                "explicit_prompt_cache_fallback_to_implicit",
+                error=str(exc),
+            )
+            from app.agent.citations import build_rag_generation_prompt
+
+            full_prompt = build_rag_generation_prompt(
+                query=query,
+                formatted_context=fallback_context,
+                history=history,
+                strict_regeneration_note=strict_regeneration_note,
+            )
+            return await self._generate_with_optional_stream(
+                prompt=full_prompt,
+                system_prompt=GROUNDED_RAG_SYSTEM_PROMPT,
+                cached_content=None,
+                temperature=temperature,
+                on_token=on_token,
+            )
 
     async def _generate_with_optional_stream(
         self,
         *,
         prompt: str,
-        system_prompt: str,
-        on_token: TokenCallback | None,
-    ) -> str:
+        system_prompt: str | None,
+        cached_content: str | None = None,
+        temperature: float | None = None,
+        on_token: TokenCallback | None = None,
+    ) -> tuple[str, int, int, int]:
         if on_token is None:
-            resp = await self._llm.generate(prompt, system_prompt=system_prompt)
-            return resp.content.strip()
+            resp = await self._llm.generate(
+                prompt,
+                system_prompt=system_prompt,
+                temperature=temperature,
+                cached_content=cached_content,
+            )
+            return (
+                resp.content.strip(),
+                resp.prompt_tokens,
+                resp.completion_tokens,
+                resp.cached_tokens,
+            )
 
         pieces: list[str] = []
-        async for chunk in self._llm.stream(prompt, system_prompt=system_prompt):
+        async for chunk in self._llm.stream(
+            prompt,
+            system_prompt=system_prompt,
+            temperature=temperature,
+            cached_content=cached_content,
+        ):
             pieces.append(chunk)
             await on_token(chunk)
-        return "".join(pieces).strip()
+        text = "".join(pieces).strip()
+        pt = count_tokens((system_prompt or "") + "\n" + prompt)
+        ct = count_tokens(text)
+        return text, pt, ct, 0
 
     async def _finalize(
         self,
@@ -745,9 +857,10 @@ class AgenticRAGOrchestrator:
         total_latency_ms: float,
         prompt_tokens: int,
         completion_tokens: int,
+        cached_tokens: int,
         query_embedding: list[float] | None,
     ) -> ChatResponse:
-        """Persist conversation turn, update Semantic Cache, and log telemetry."""
+        """Persist conversation turn (Neon Postgres), update Redis Semantic Cache, log telemetry."""
         response = ChatResponse(
             answer=answer,
             session_id=request.session_id,
@@ -758,16 +871,18 @@ class AgenticRAGOrchestrator:
             trace=trace,
             verification=verification,
             cache_hit=False,
+            prompt_cache_hit=(cached_tokens > 0),
+            cached_tokens=cached_tokens,
             total_latency_ms=round(total_latency_ms, 2),
             prompt_tokens=prompt_tokens,
             completion_tokens=completion_tokens,
         )
 
-        # Save multi-turn memory
-        await self._sqlite.add_chat_message(request.session_id, "user", query)
-        await self._sqlite.add_chat_message(request.session_id, "assistant", answer)
+        # Save multi-turn memory in Neon PostgreSQL
+        await self._db.add_chat_message(request.session_id, "user", query)
+        await self._db.add_chat_message(request.session_id, "assistant", answer)
 
-        # Store grounded responses into Semantic Cache for instant future hits
+        # Store grounded responses into Redis Semantic Cache for instant future hits
         if (
             self._settings.enable_semantic_cache
             and request.config.enable_semantic_cache
@@ -782,8 +897,8 @@ class AgenticRAGOrchestrator:
                 response=response,
             )
 
-        # Log observability trace
-        await self._sqlite.log_query_trace(
+        # Log observability trace (including KV Prompt Cache token savings!)
+        await self._db.log_query_trace(
             session_id=request.session_id,
             query=query,
             route=route.value,
@@ -791,6 +906,7 @@ class AgenticRAGOrchestrator:
             total_latency_ms=response.total_latency_ms,
             prompt_tokens=prompt_tokens,
             completion_tokens=completion_tokens,
+            cached_tokens=cached_tokens,
             faithfulness_score=(
                 verification.faithfulness_score if verification else None
             ),

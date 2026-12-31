@@ -1,12 +1,18 @@
 """
 ===============================================================================
-OPENAI-COMPATIBLE LLM & EMBEDDING PROVIDERS (OpenAI / Ollama / Groq / vLLM)
+OPENAI-COMPATIBLE LLM & EMBEDDING PROVIDERS (OpenAI / Groq / Ollama / vLLM)
 ===============================================================================
 Production Engineering Note:
-Because Ollama, Groq, Together, OpenRouter, and vLLM all implement the OpenAI
-Chat Completions & Embeddings HTTP specification, this single provider module
-unlocks BOTH commercial cloud models AND 100% private on-premise LLMs just by
-changing `OPENAI_BASE_URL` / `OLLAMA_BASE_URL`!
+Because **Groq** (ultra-low-latency LPU inference), **OpenAI**, **Ollama**,
+**Together**, and **vLLM** all implement the OpenAI Chat Completions HTTP spec,
+this single provider module unlocks BOTH ultra-fast cloud inference AND 100%
+private on-premise LLMs!
+
+Prompt Caching Support (OpenAI & Groq):
+Both OpenAI and Groq automatically apply **Implicit KV Prefix Prompt Caching**
+when consecutive prompts share an identical leading token prefix (e.g., our
+prefix-stable `[SYSTEM PROMPT + RETRIEVED SOURCES]` layout) and report exact
+cache savings via `usage.prompt_tokens_details.cached_tokens`!
 ===============================================================================
 """
 
@@ -29,8 +35,20 @@ def _l2_normalize(vec: list[float]) -> list[float]:
     return arr.tolist()
 
 
+def _extract_cached_tokens(usage: object | None) -> int:
+    """Read `usage.prompt_tokens_details.cached_tokens` safely (OpenAI & Groq)."""
+    if usage is None:
+        return 0
+    details = getattr(usage, "prompt_tokens_details", None)
+    if details is None:
+        return 0
+    if isinstance(details, dict):
+        return int(details.get("cached_tokens") or 0)
+    return int(getattr(details, "cached_tokens", 0) or 0)
+
+
 class OpenAICompatLLMProvider(LLMProvider):
-    """Async OpenAI / Ollama / OpenAI-compatible Chat Completion provider."""
+    """Async OpenAI / Groq / Ollama / OpenAI-compatible Chat Completion provider."""
 
     def __init__(
         self,
@@ -63,7 +81,9 @@ class OpenAICompatLLMProvider(LLMProvider):
         temperature: float | None = None,
         max_tokens: int | None = None,
         json_mode: bool = False,
+        cached_content: str | None = None,
     ) -> LLMResponse:
+        del cached_content  # OpenAI & Groq use automatic KV-prefix prompt caching
         messages = []
         if system_prompt:
             messages.append({"role": "system", "content": system_prompt})
@@ -85,6 +105,7 @@ class OpenAICompatLLMProvider(LLMProvider):
             content=content,
             prompt_tokens=usage.prompt_tokens if usage else count_tokens(prompt),
             completion_tokens=usage.completion_tokens if usage else count_tokens(content),
+            cached_tokens=_extract_cached_tokens(usage),
             model=self._model,
         )
 
@@ -95,7 +116,9 @@ class OpenAICompatLLMProvider(LLMProvider):
         system_prompt: str | None = None,
         temperature: float | None = None,
         max_tokens: int | None = None,
+        cached_content: str | None = None,
     ) -> AsyncIterator[str]:
+        del cached_content
         messages = []
         if system_prompt:
             messages.append({"role": "system", "content": system_prompt})

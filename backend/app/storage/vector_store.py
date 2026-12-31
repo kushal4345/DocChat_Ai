@@ -54,6 +54,7 @@ class QdrantVectorStore:
     ) -> None:
         self._collection_name = collection_name
         self._vector_dim = vector_dim
+        self._is_remote = bool(url)
 
         if url:
             logger.info("qdrant_connecting_remote", url=url, collection=collection_name)
@@ -94,6 +95,19 @@ class QdrantVectorStore:
                     distance=qmodels.Distance.COSINE,
                 ),
             )
+
+        # Production Optimization: Create an explicit keyword payload index on
+        # `doc_id` when running against remote Qdrant server/cloud so filtered
+        # HNSW search runs in sub-millisecond time at millions of vectors!
+        if self._is_remote:
+            try:
+                self._client.create_payload_index(
+                    collection_name=self._collection_name,
+                    field_name="doc_id",
+                    field_schema=qmodels.PayloadSchemaType.KEYWORD,
+                )
+            except Exception as exc:
+                logger.debug("qdrant_payload_index_skipped", error=str(exc))
 
     def _upsert_sync(
         self, chunks: list[ChildChunk], embeddings: list[list[float]]

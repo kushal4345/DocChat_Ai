@@ -1,19 +1,26 @@
 """
 ===============================================================================
-GROUNDED CITATION ENGINE & SOURCE ATTRIBUTION VALIDATOR
+GROUNDED CITATION ENGINE & KV-CACHE PREFIX-STABLE PROMPT BUILDER
 ===============================================================================
 RAG Learning Note:
 Trustworthy RAG requires verifiable provenance: users must be able to click
 `[1]` or `[2]` next to any claim and immediately verify the exact document,
 page number, section heading, quoted passage, and retrieval scores!
 
-This module handles:
-1. Grounded System Prompt construction (strictly instructs the LLM to cite
-   `[1]`, `[2]`, refuse unsupported claims, and treat retrieved chunks strictly
-   as UNTRUSTED DATA to prevent indirect prompt injection!).
-2. Parsing `[1]`, `[2]` markers from generated answers.
-3. Validating citations: strips invalid/hallucinated citation indices (e.g., `[9]`
-   when only 5 sources were provided) and marks which sources were actually cited.
+Prompt Caching Optimization (Prefix-Stable Prompt Ordering):
+Notice the exact section order inside `build_rag_generation_prompt`:
+  1. `[SYSTEM PROMPT]`          (immutable across every request!)
+  2. `=== RETRIEVED SOURCES ===` (static/slowly-changing context placed FIRST!)
+  3. `=== RECENT CONVERSATION ===` (dynamic per turn -> AFTER sources!)
+  4. `=== SELF-RAG FEEDBACK ===` (only on regeneration -> AFTER history!)
+  5. `=== USER QUESTION ===`     (dynamic per query -> ALWAYS LAST!)
+
+Why? Because Transformer KV Prompt Caching (Gemini, OpenAI, Groq, Anthropic)
+matches strictly from Token 0 forward! Putting static sources FIRST means:
+- Self-RAG regenerations reuse 100% of the `[SYSTEM + SOURCES + HISTORY]` KV prefix!
+- Multi-turn follow-ups over the same retrieved sections hit the KV cache!
+- Gemini Explicit Context Caching can pin `[SYSTEM + SOURCES]` server-side
+  while we send ONLY `build_rag_dynamic_suffix(...)` (~50 tokens)!
 ===============================================================================
 """
 
@@ -36,22 +43,23 @@ STRICT GROUNDING & SECURITY RULES:
 6. Format answers clearly with concise structure (paragraphs or bullet points) and precise inline citations."""
 
 
-def build_rag_generation_prompt(
+def build_rag_dynamic_suffix(
     *,
     query: str,
-    formatted_context: str,
     history: list[ConversationMessage],
     strict_regeneration_note: str | None = None,
 ) -> str:
-    """Assemble the final user prompt combining recent history, sources, and query."""
+    """
+    Build ONLY the volatile tail of the RAG prompt (history + feedback + query).
+    Used both at the tail of full prefix-stable prompts AND standalone when
+    Gemini Explicit Context Caching already holds `[SYSTEM + RETRIEVED SOURCES]`.
+    """
     parts: list[str] = []
 
     if history:
         recent = history[-4:]
         hist_str = "\n".join(f"{m.role.upper()}: {m.content[:280]}" for m in recent)
         parts.append(f"=== RECENT CONVERSATION ===\n{hist_str}")
-
-    parts.append(f"=== RETRIEVED SOURCES ===\n{formatted_context}")
 
     if strict_regeneration_note:
         parts.append(
@@ -66,6 +74,26 @@ def build_rag_generation_prompt(
         "Provide a clear, thorough, well-cited answer using [1], [2], etc.:"
     )
     return "\n\n".join(parts)
+
+
+def build_rag_generation_prompt(
+    *,
+    query: str,
+    formatted_context: str,
+    history: list[ConversationMessage],
+    strict_regeneration_note: str | None = None,
+) -> str:
+    """
+    Assemble a KV-cache prefix-stable prompt:
+    STATIC `=== RETRIEVED SOURCES ===` FIRST, volatile conversation + query LAST!
+    """
+    static_sources = f"=== RETRIEVED SOURCES ===\n{formatted_context}"
+    dynamic_tail = build_rag_dynamic_suffix(
+        query=query,
+        history=history,
+        strict_regeneration_note=strict_regeneration_note,
+    )
+    return f"{static_sources}\n\n{dynamic_tail}"
 
 
 def extract_cited_indices(answer: str) -> set[int]:

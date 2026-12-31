@@ -1,6 +1,6 @@
 """
 ===============================================================================
-HYBRID SEARCH + WEIGHTED RECIPROCAL RANK FUSION (RRF)
+HYBRID SEARCH + WEIGHTED RECIPROCAL RANK FUSION (RRF) + EMBEDDING REUSE
 ===============================================================================
 RAG Learning Note:
 How do we combine results from Dense Vector Search (cosine similarity in [-1, 1])
@@ -13,14 +13,18 @@ Qdrant, Azure AI Search, Weaviate) use **Reciprocal Rank Fusion (RRF)**
 
     RRF_score(doc) = sum_{list L}  weight_L / (k + rank_L(doc))
 
-Why RRF is magical:
-1. Scale-invariant: Depends ONLY on rank position (1st, 2nd, 3rd...), never raw
-   score scale.
-2. Consensus bonus: A chunk ranked #2 in Dense AND #2 in BM25 beats a chunk
-   ranked #1 in Dense that missed BM25 entirely!
-3. Smooth damping (`k = 60`): Prevents noisy #1 outliers from dominating.
-4. Supports Multi-Query fusion seamlessly: every sub-query simply contributes
-   an additional ranked list to the same RRF accumulator!
+Production Performance Optimizations Built In:
+1. **Single Query-Embedding Reuse**:
+   If the Semantic Cache already embedded the user's query a millisecond ago,
+   pass `precomputed_embeddings={query: query_vec}` straight into `retrieve()`.
+   We skip calling the embedding API a second time!
+2. **Asymmetric HyDE Document Embedding**:
+   A HyDE passage is written like a *document paragraph*, not a short question!
+   So we embed HyDE using `embed_texts([hyde_passage])` (`RETRIEVAL_DOCUMENT`)
+   while embedding search questions with `embed_query(...)` (`RETRIEVAL_QUERY`)!
+3. **Full Concurrency**:
+   Every Dense vector lookup and every BM25 search executes concurrently via
+   `asyncio.gather(...)`, backed by our Upstash Redis L2 Embedding Cache!
 ===============================================================================
 """
 
@@ -142,11 +146,26 @@ class HybridRetriever:
         self._vectors = vector_store
         self._bm25 = bm25_store
 
-    async def _dense_for_text(
-        self, text: str, top_k: int, doc_ids: list[str] | None
+    async def _dense_for_query(
+        self,
+        text: str,
+        top_k: int,
+        doc_ids: list[str] | None,
+        precomputed: list[float] | None = None,
     ) -> list[dict[str, Any]]:
-        q_vec = await self._embeddings.embed_query(text)
+        q_vec = (
+            precomputed
+            if precomputed is not None
+            else await self._embeddings.embed_query(text)
+        )
         return await self._vectors.search(q_vec, top_k=top_k, doc_ids=doc_ids)
+
+    async def _dense_for_hyde(
+        self, hyde_passage: str, top_k: int, doc_ids: list[str] | None
+    ) -> list[dict[str, Any]]:
+        # HyDE generates a synthetic *document* passage -> embed in DOCUMENT space!
+        vectors = await self._embeddings.embed_texts([hyde_passage])
+        return await self._vectors.search(vectors[0], top_k=top_k, doc_ids=doc_ids)
 
     async def retrieve(
         self,
@@ -154,24 +173,38 @@ class HybridRetriever:
         queries: list[str],
         config: RetrievalConfig,
         hyde_passage: str | None = None,
+        precomputed_embeddings: dict[str, list[float]] | None = None,
     ) -> tuple[list[RetrievedChunk], dict[str, Any]]:
         """
         Run retrieval according to `config.retrieval_mode` (`hybrid`, `dense`, or `sparse`)
         across all provided search queries (plus optional HyDE passage for dense).
-        Returns `(fused_chunks, diagnostics_dict)`.
+        Reuses any vectors already present in `precomputed_embeddings` (e.g. from
+        Semantic Cache lookup) to save an embedding API round-trip!
         """
         clean_queries = [q.strip() for q in queries if q.strip()]
         if not clean_queries:
-            return [], {"dense_hits": 0, "bm25_hits": 0, "fused_candidates": 0}
+            return [], {
+                "dense_hits": 0,
+                "bm25_hits": 0,
+                "fused_candidates": 0,
+                "reused_query_embedding": False,
+            }
 
         mode = config.retrieval_mode
         use_dense = mode in (RetrievalMode.HYBRID, RetrievalMode.DENSE)
         use_sparse = mode in (RetrievalMode.HYBRID, RetrievalMode.SPARSE)
 
-        # Per-query candidate depth slightly wider than final `retrieval_top_k`
         per_list_k = max(config.retrieval_top_k, 12)
         num_q = len(clean_queries)
 
+        # Normalize precomputed lookup keys (trimmed + case-insensitive fallback)
+        pre_map: dict[str, list[float]] = {}
+        if precomputed_embeddings:
+            for k, v in precomputed_embeddings.items():
+                pre_map[k.strip()] = v
+                pre_map[k.strip().lower()] = v
+
+        reused_count = 0
         tasks: list[tuple[str, float, Any]] = []
 
         if use_dense:
@@ -179,15 +212,22 @@ class HybridRetriever:
                 1, num_q + (1 if hyde_passage else 0)
             )
             for q in clean_queries:
+                cached_vec = pre_map.get(q) or pre_map.get(q.lower())
+                if cached_vec is not None:
+                    reused_count += 1
                 tasks.append(
-                    ("dense", w_dense, self._dense_for_text(q, per_list_k, config.doc_ids))
+                    (
+                        "dense",
+                        w_dense,
+                        self._dense_for_query(q, per_list_k, config.doc_ids, cached_vec),
+                    )
                 )
             if hyde_passage:
                 tasks.append(
                     (
                         "dense",
                         w_dense * 1.15,  # Slight boost for document-aligned HyDE vector
-                        self._dense_for_text(hyde_passage, per_list_k, config.doc_ids),
+                        self._dense_for_hyde(hyde_passage, per_list_k, config.doc_ids),
                     )
                 )
 
@@ -229,6 +269,7 @@ class HybridRetriever:
             "mode": mode.value,
             "query_count": num_q,
             "hyde_used": bool(hyde_passage),
+            "reused_query_embedding": reused_count > 0,
             "dense_hits": dense_total,
             "bm25_hits": bm25_total,
             "hybrid_consensus_chunks": both_count,

@@ -63,12 +63,14 @@ class AgentToolbelt:
         search_queries: list[str],
         config: RetrievalConfig,
         hyde_passage: str | None = None,
+        precomputed_embeddings: dict[str, list[float]] | None = None,
     ) -> tuple[list[RetrievedChunk], dict[str, Any], dict[str, Any]]:
         """Tool 2: Execute Hybrid Search (Dense + BM25 + RRF) followed by Rerank + MMR."""
         fused, search_diag = await self._retriever.retrieve(
             queries=search_queries,
             config=config,
             hyde_passage=hyde_passage,
+            precomputed_embeddings=precomputed_embeddings,
         )
         reranked, rerank_diag = await self._reranker.rerank(
             query=standalone_query,
