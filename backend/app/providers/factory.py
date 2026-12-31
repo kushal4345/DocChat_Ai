@@ -70,6 +70,20 @@ class MockLLMProvider(LLMProvider):
             if any(g in query for g in ("hello", "hi ", "hey", "who are you", "thanks")) and len(query.split()) <= 6:
                 route = "direct_answer"
                 reason = "Conversational greeting that does not require document retrieval."
+            elif '"web_search"' in lower and any(
+                k in query
+                for k in (
+                    "search the web",
+                    "search online",
+                    "from the web",
+                    "on the internet",
+                    "latest news",
+                    "live web",
+                    "web search",
+                )
+            ):
+                route = "web_search"
+                reason = "User explicitly requested live web search for external information."
             elif any(k in query for k in ("summarize", "summary", "executive overview", "tldr")):
                 route = "summarize_doc"
                 reason = "User requested a whole-document or focused summary."

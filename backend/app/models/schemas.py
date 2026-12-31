@@ -28,7 +28,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 from enum import StrEnum
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -79,6 +79,7 @@ class RouteType(StrEnum):
     MULTI_HOP_RAG = "multi_hop_rag"  # Complex query decomposed into sub-questions + iterative search
     SUMMARIZE_DOC = "summarize_doc"  # Whole-document summarization routed to SummarizationEngine
     COMPARE_DOCS = "compare_docs"  # Cross-document comparison querying each doc separately
+    WEB_SEARCH = "web_search"  # Live web search route (only when opt-in enable_web_search=True)
 
 
 # =============================================================================
@@ -189,6 +190,7 @@ class RetrievalConfig(BaseModel):
     enable_hyde: bool = False
     enable_crag: bool = True
     enable_self_rag: bool = True
+    enable_web_search: bool = False  # Privacy-first opt-in CRAG web fallback & live web search
     enable_semantic_cache: bool = True
     max_agent_iterations: int = Field(default=3, ge=1, le=5)
     doc_ids: list[str] | None = None  # Optional metadata filter restricting search to specific docs
@@ -215,8 +217,10 @@ class RetrievedChunk(BaseModel):
     rrf_score: float = 0.0
     rerank_score: float | None = None
     final_score: float = 0.0
-    retrieval_methods: list[str] = Field(default_factory=list)  # e.g. ["dense", "bm25"]
+    retrieval_methods: list[str] = Field(default_factory=list)  # e.g. ["dense", "bm25"] or ["web_search"]
     crag_grade: str | None = None  # "relevant" | "ambiguous" | "irrelevant"
+    source_type: Literal["document", "web"] = "document"
+    source_url: str | None = None
 
 
 # =============================================================================
@@ -242,6 +246,8 @@ class Citation(BaseModel):
     final_score: float = 0.0
     retrieval_methods: list[str] = Field(default_factory=list)
     cited_in_answer: bool = True  # True if the LLM actually referenced `[index]`
+    source_type: Literal["document", "web"] = "document"
+    source_url: str | None = None
 
 
 class AgentStep(BaseModel):

@@ -52,16 +52,47 @@ class QueryRouter:
                 return doc.doc_id
         return documents[0].doc_id if len(documents) == 1 else None
 
+    @staticmethod
+    def _is_simple_greeting(query: str) -> bool:
+        """Detect short conversational greetings that need neither docs nor web search."""
+        q = query.strip().lower()
+        words = q.split()
+        if len(words) > 6:
+            return False
+        greetings = (
+            "hello",
+            "hi",
+            "hey",
+            "thanks",
+            "thank you",
+            "who are you",
+            "good morning",
+            "good afternoon",
+            "good evening",
+            "help",
+        )
+        return any(q == g or q.startswith(f"{g} ") or q.startswith(f"{g}!") for g in greetings)
+
     async def route(
         self,
         *,
         query: str,
         documents: list[DocumentRecord],
         scoped_doc_ids: list[str] | None = None,
+        enable_web_search: bool = False,
     ) -> RouteDecision:
         """Choose the best `RouteType` for the incoming query."""
-        # Fast path: if no documents are indexed yet, answer conversationally
+        # Fast path: when no documents are indexed yet, either answer greetings
+        # directly OR dispatch real questions to live Web Search if opted in!
         if not documents:
+            if enable_web_search and not self._is_simple_greeting(query):
+                return RouteDecision(
+                    route=RouteType.WEB_SEARCH,
+                    reasoning=(
+                        "No documents are indexed and Web Search is enabled; "
+                        "routing to live web search."
+                    ),
+                )
             return RouteDecision(
                 route=RouteType.DIRECT_ANSWER,
                 reasoning="No documents are indexed yet; answering directly.",
@@ -80,6 +111,13 @@ class QueryRouter:
             for d in active_docs[:8]
         )
 
+        web_route_option = (
+            '- "web_search": User explicitly asks to search the web/internet OR asks '
+            "about current/live events or external topics clearly absent from the indexed documents.\n"
+            if enable_web_search
+            else ""
+        )
+
         prompt = (
             "You are the Adaptive Query Router for an Agentic RAG system.\n"
             f"Indexed Documents ({len(active_docs)}): {doc_list}\n\n"
@@ -88,7 +126,8 @@ class QueryRouter:
             '- "simple_rag": Specific factual or conceptual question answerable from retrieved passages.\n'
             '- "multi_hop_rag": Complex multi-part question requiring decomposing into sub-questions.\n'
             '- "summarize_doc": User asks to summarize a whole document or get an executive overview.\n'
-            '- "compare_docs": User asks to compare/contrast multiple documents or distinct approaches.\n\n'
+            '- "compare_docs": User asks to compare/contrast multiple documents or distinct approaches.\n'
+            f"{web_route_option}\n"
             f"User Query: {query}\n\n"
             'Return JSON strictly as: {"route": "simple_rag", "reasoning": "one brief sentence"}'
         )
@@ -104,6 +143,10 @@ class QueryRouter:
         try:
             route_type = RouteType(raw_route)
         except ValueError:
+            route_type = RouteType.SIMPLE_RAG
+
+        # Privacy guard: never allow web_search unless explicitly opted in
+        if route_type == RouteType.WEB_SEARCH and not enable_web_search:
             route_type = RouteType.SIMPLE_RAG
 
         # Only use COMPARE_DOCS when comparing across >=2 docs; otherwise MULTI_HOP_RAG handles single-doc comparisons cleanly

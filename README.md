@@ -20,11 +20,14 @@ flowchart TD
     R -- direct_answer --> LLM_D["Direct Response"]
     R -- summarize_doc --> SUM["Long-Doc Summarizer (Map-Reduce / Refine / Query-Focused)"]
     R -- compare_docs --> CMP["Balanced Per-Doc Hybrid Search"]
+    R -- web_search (Opt-In) --> WEB["CRAG Web Search (DuckDuckGo / Tavily + Redis Cache + Injection Scrub)"]
     R -- simple_rag / multi_hop_rag --> QT["Query Transform (Rewrite / Multi-Query / Decompose / HyDE)"]
     QT --> HS["Hybrid Search: Qdrant Dense (L2 Redis Embed Cache) + BM25 Sparse + Weighted RRF"]
     HS --> RR["Cross-Encoder Rerank (FlashRank ONNX) + MMR Diversity"]
     RR --> CRAG["CRAG Relevance Grader (Fast Tiered LLM)"]
-    CRAG -- Weak Evidence --> QT
+    CRAG -- Weak Evidence (Local Retry) --> QT
+    CRAG -- Still Weak + Web ON --> WEB
+    WEB --> CB
     CRAG -- Accepted --> CB["Context Builder (Parent-Child Expansion from Neon Postgres + Lost-in-the-Middle Reorder)"]
     CB --> PC["Prompt Cache Manager (KV Prefix-Stable Layout + Gemini Explicit Cache in Redis)"]
     PC --> GEN["Grounded LLM Generation with Inline [1] [2] Citations"]
@@ -53,7 +56,8 @@ Every major concept in modern production RAG is implemented cleanly in its own f
 | **Hybrid Search** | Parallel Dense + Sparse Retrieval, **Single Query-Embedding Reuse**, Weighted Reciprocal Rank Fusion (RRF) | `backend/app/retrieval/hybrid_search.py` |
 | **Reranking** | Cross-Encoder Reranking (FlashRank ONNX / LLM / Lexical) + MMR Diversity | `backend/app/retrieval/reranker.py` |
 | **Context Eng.** | Parent-Child Expansion, Contextual Compression, Lost-in-the-Middle Reordering, Token Budgeting | `backend/app/retrieval/context_builder.py` |
-| **Agentic RAG** | Adaptive Query Router (5 Routes), CRAG Grader, Self-RAG Verifier, Toolbelt & Live SSE Orchestrator | `backend/app/agent/router.py`, `backend/app/agent/grader.py`, `backend/app/agent/orchestrator.py` |
+| **Agentic RAG** | Adaptive Query Router (6 Routes incl. Opt-In `web_search`), CRAG Grader + Web Fallback, Self-RAG Verifier, Toolbelt & Live SSE Orchestrator | `backend/app/agent/router.py`, `backend/app/agent/grader.py`, `backend/app/agent/orchestrator.py` |
+| **Web Search** | Opt-In CRAG Web Search (DuckDuckGo `ddgs` zero-key default / optional Tavily API, Redis 15m Cache, Indirect Prompt-Injection Scrubbing) | `backend/app/retrieval/web_search.py`, `backend/app/storage/redis_store.py` |
 | **Summarization** | Long-Document Map-Reduce (Parallel Hierarchical), Iterative Refine, Query-Focused | `backend/app/summarization/engine.py` |
 | **Guardrails** | Direct & Indirect Prompt-Injection Defense, File Security, Distributed Redis Rate Limiter | `backend/app/guardrails/security.py`, `backend/app/main.py` |
 | **Evaluation** | RAGAS-Style Suite (`Recall@K`, `MRR`, `NDCG@K`, `Faithfulness`, `Relevance`, `Citation Accuracy`) | `backend/app/evaluation/evaluator.py` |

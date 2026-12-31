@@ -63,6 +63,7 @@ async def get_telemetry(
             "embedding_cache_misses": redis_stats["embedding_cache_misses"],
             "embedding_cache_hit_rate": redis_stats["embedding_cache_hit_rate"],
             "prompt_cache_handles_reused": redis_stats["prompt_cache_handles_reused"],
+            "web_search_cache_hits": redis_stats["web_search_cache_hits"],
         },
     }
 
@@ -95,6 +96,7 @@ async def system_info(
         "embedding_dim": container.embeddings.dimension,
         "database_backend": container.database_backend,
         "cache_backend": container.redis_store.backend_name,
+        "web_search_backend": container.web_search.backend_name,
         "prompt_caching_enabled": container.settings.enable_prompt_caching,
         "vector_store_mode": (
             "remote_qdrant" if container.settings.qdrant_url else "embedded_local_qdrant"

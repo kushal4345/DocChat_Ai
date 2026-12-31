@@ -90,6 +90,7 @@ export function App() {
     const flags = [
       config.enable_crag,
       config.enable_self_rag,
+      config.enable_web_search,
       config.enable_parent_expansion,
       config.enable_mmr,
       config.enable_lost_in_middle,
@@ -338,7 +339,7 @@ export function App() {
                   : { backgroundColor: 'var(--bg-tray)', color: 'var(--ink-secondary)' }
               }
             >
-              {activeTechniquesCount}/10
+              {activeTechniquesCount}/11
             </span>
           </button>
 
@@ -413,10 +414,17 @@ export function App() {
                   documents={documents}
                   selectedDocIds={selectedDocIds}
                   config={config}
+                  webSearchBackend={systemInfo?.web_search_backend}
                   onSend={handleSendQuery}
                   onClearChat={handleClearChat}
                   onInspectCitation={handleInspectCitation}
                   onOpenRagLab={() => setShowRagLab((v) => !v)}
+                  onToggleWebSearch={() =>
+                    setConfig((prev) => ({
+                      ...prev,
+                      enable_web_search: !prev.enable_web_search,
+                    }))
+                  }
                 />
                 {activeCitationIdx !== null && (
                   <SourceDrawer

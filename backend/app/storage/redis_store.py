@@ -82,6 +82,7 @@ class RedisCacheStore:
         self._mem_semantic: dict[str, dict[str, tuple[float, dict[str, Any]]]] = defaultdict(dict)
         self._mem_embeddings: dict[str, tuple[float, list[float]]] = {}
         self._mem_prompt_handles: dict[str, tuple[float, str]] = {}
+        self._mem_web_results: dict[str, tuple[float, list[dict[str, Any]]]] = {}
         self._mem_rate_limits: dict[str, deque[float]] = defaultdict(deque)
         self._mem_stats: dict[str, int] = {
             "semcache_hits": 0,
@@ -89,6 +90,7 @@ class RedisCacheStore:
             "embedding_hits": 0,
             "embedding_misses": 0,
             "prompt_cache_handles_reused": 0,
+            "web_search_cache_hits": 0,
         }
 
     @property
@@ -472,17 +474,73 @@ class RedisCacheStore:
         return True, 0
 
     # =========================================================================
+    # LAYER 5: WEB SEARCH RESULT CACHE (Short TTL — 15m default)
+    # =========================================================================
+
+    @staticmethod
+    def _web_search_key(query_key: str) -> str:
+        digest = hashlib.sha256(query_key.strip().lower().encode("utf-8")).hexdigest()[:24]
+        return f"docchat:web:{digest}"
+
+    async def get_web_results(self, query_key: str) -> list[dict[str, Any]] | None:
+        """Return cached web search results for `query_key`, or None on miss."""
+        key = self._web_search_key(query_key)
+        if self.is_redis_active and self._client is not None:
+            try:
+                raw = await self._client.get(key)
+                if raw:
+                    parsed = json.loads(raw)
+                    if isinstance(parsed, list):
+                        await self._client.hincrby(_STATS_KEY, "web_search_cache_hits", 1)
+                        self._mem_stats["web_search_cache_hits"] += 1
+                        return parsed
+                return None
+            except Exception as exc:
+                logger.warning("redis_web_cache_get_failed", error=str(exc))
+
+        entry = self._mem_web_results.get(key)
+        if entry is None:
+            return None
+        expires_at, results = entry
+        if expires_at <= time.time():
+            self._mem_web_results.pop(key, None)
+            return None
+        self._mem_stats["web_search_cache_hits"] += 1
+        return results
+
+    async def set_web_results(
+        self,
+        query_key: str,
+        results: list[dict[str, Any]],
+        ttl_seconds: int = 900,
+    ) -> None:
+        """Persist sanitized web search results with a short freshness TTL."""
+        key = self._web_search_key(query_key)
+        ttl = max(60, ttl_seconds)
+        if self.is_redis_active and self._client is not None:
+            try:
+                await self._client.setex(
+                    key, ttl, json.dumps(results, separators=(",", ":"))
+                )
+                return
+            except Exception as exc:
+                logger.warning("redis_web_cache_set_failed", error=str(exc))
+
+        self._mem_web_results[key] = (time.time() + ttl, results)
+
+    # =========================================================================
     # OBSERVABILITY STATS
     # =========================================================================
 
     async def get_stats(self) -> dict[str, Any]:
-        """Return live cache metrics across L1 Semantic, L2 Embedding, and L3 Prompt caches."""
+        """Return live cache metrics across L1 Semantic, L2 Embedding, L3 Prompt & L5 Web caches."""
         active_semantic_entries = 0
         sem_hits = self._mem_stats["semcache_hits"]
         sem_misses = self._mem_stats["semcache_misses"]
         emb_hits = self._mem_stats["embedding_hits"]
         emb_misses = self._mem_stats["embedding_misses"]
         prompt_handles_reused = self._mem_stats["prompt_cache_handles_reused"]
+        web_cache_hits = self._mem_stats["web_search_cache_hits"]
 
         if self.is_redis_active and self._client is not None:
             try:
@@ -492,6 +550,7 @@ class RedisCacheStore:
                 emb_hits = int(raw_stats.get("embedding_hits", 0))
                 emb_misses = int(raw_stats.get("embedding_misses", 0))
                 prompt_handles_reused = int(raw_stats.get("prompt_cache_handles_reused", 0))
+                web_cache_hits = int(raw_stats.get("web_search_cache_hits", 0))
 
                 bucket_keys: list[str] = []
                 async for key in self._client.scan_iter(match="docchat:v*:semcache:*", count=100):
@@ -522,4 +581,5 @@ class RedisCacheStore:
             "embedding_cache_misses": emb_misses,
             "embedding_cache_hit_rate": round(emb_hits / emb_total, 4) if emb_total > 0 else 0.0,
             "prompt_cache_handles_reused": prompt_handles_reused,
+            "web_search_cache_hits": web_cache_hits,
         }

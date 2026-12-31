@@ -149,6 +149,8 @@ def sanitize_and_build_citations(
                 final_score=chunk.final_score,
                 retrieval_methods=chunk.retrieval_methods,
                 cited_in_answer=(idx in cited_set),
+                source_type=chunk.source_type,
+                source_url=chunk.source_url,
             )
         )
 

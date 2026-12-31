@@ -29,6 +29,16 @@ const PRESETS: Array<{ name: string; tag: string; patch: Partial<RetrievalConfig
     patch: { ...DEFAULT_RETRIEVAL_CONFIG },
   },
   {
+    name: 'Docs + Web',
+    tag: 'CRAG Web',
+    patch: {
+      ...DEFAULT_RETRIEVAL_CONFIG,
+      enable_web_search: true,
+      enable_crag: true,
+      enable_self_rag: true,
+    },
+  },
+  {
     name: 'Max Recall',
     tag: 'HyDE + 3x Q',
     patch: {
@@ -78,11 +88,13 @@ function StudioSwitch({
   hint,
   checked,
   onChange,
+  activeColor = 'var(--accent)',
 }: {
   label: string;
   hint: string;
   checked: boolean;
   onChange: (v: boolean) => void;
+  activeColor?: string;
 }) {
   return (
     <button
@@ -112,7 +124,7 @@ function StudioSwitch({
       <div
         className="w-8 h-[18px] rounded-full p-[2px] transition-colors shrink-0 flex items-center"
         style={{
-          backgroundColor: checked ? 'var(--accent)' : 'var(--border-strong)',
+          backgroundColor: checked ? activeColor : 'var(--border-strong)',
           justifyContent: checked ? 'flex-end' : 'flex-start',
         }}
       >
@@ -345,8 +357,15 @@ export function RagLabPanel({ config, onChange, onClose }: RagLabPanelProps) {
         </div>
       </div>
 
-      {/* Row 2: 10 Tactile Technique Switches */}
-      <div className="grid grid-cols-2 md:grid-cols-5 gap-2">
+      {/* Row 2: 11 Tactile Technique Switches */}
+      <div className="grid grid-cols-2 md:grid-cols-6 gap-2">
+        <StudioSwitch
+          label="CRAG Web Search"
+          hint="Live web fallback & route"
+          checked={config.enable_web_search}
+          onChange={(v) => update('enable_web_search', v)}
+          activeColor="var(--marine)"
+        />
         <StudioSwitch
           label="CRAG Grader"
           hint="Self-correct weak hits"

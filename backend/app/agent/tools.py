@@ -14,6 +14,8 @@ and document-inspection tools it invokes depending on the routed plan:
 4. `compare_documents`     : Retrieve balanced evidence from EVERY active doc
                              so one long document doesn't drown out another!
 5. `summarize_document`    : Invoke the hierarchical Long-Document Summarizer
+6. `web_search`            : Opt-in CRAG live web search with Redis caching &
+                             prompt-injection sanitization
 ===============================================================================
 """
 
@@ -32,6 +34,7 @@ from app.models.schemas import (
 )
 from app.retrieval.hybrid_search import HybridRetriever
 from app.retrieval.reranker import RerankerService
+from app.retrieval.web_search import WebSearchService
 from app.storage.relational_base import RelationalStore
 from app.summarization.engine import SummarizationEngine
 
@@ -46,11 +49,13 @@ class AgentToolbelt:
         hybrid_retriever: HybridRetriever,
         reranker: RerankerService,
         summarizer: SummarizationEngine,
+        web_search_service: WebSearchService | None = None,
     ) -> None:
         self._db = db_store
         self._retriever = hybrid_retriever
         self._reranker = reranker
         self._summarizer = summarizer
+        self._web_search = web_search_service
 
     async def list_documents(self) -> list[DocumentRecord]:
         """Tool 1: List all indexed documents with chunk/token metadata."""
@@ -148,3 +153,21 @@ class AgentToolbelt:
             mode=mode,
             focus_query=focus_query,
         )
+
+    async def web_search(
+        self,
+        *,
+        query: str,
+        max_results: int | None = None,
+    ) -> tuple[list[RetrievedChunk], dict[str, Any]]:
+        """Tool 6: Execute cached, sanitized live web search for CRAG fallback or web route."""
+        if self._web_search is None:
+            return [], {
+                "backend": "disabled",
+                "query": query,
+                "result_count": 0,
+                "cache_hit": False,
+                "neutralized_count": 0,
+                "domains": [],
+            }
+        return await self._web_search.search(query=query, max_results=max_results)

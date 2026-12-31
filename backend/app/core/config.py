@@ -143,13 +143,17 @@ class Settings(BaseSettings):
     min_relevance_score: float = Field(default=0.10, ge=0.0, le=1.0)
 
     # -------------------------------------------------------------------------
-    # 6. Agentic RAG (Query Transform + CRAG + Self-RAG)
+    # 6. Agentic RAG (Query Transform + CRAG + Web Search + Self-RAG)
     # -------------------------------------------------------------------------
     enable_query_rewrite: bool = True
     enable_multi_query: bool = False
     enable_hyde: bool = False
     enable_crag: bool = True
     enable_self_rag: bool = True
+    enable_web_search: bool = False
+    tavily_api_key: str | None = None
+    web_search_max_results: int = Field(default=5, ge=1, le=10)
+    web_search_cache_ttl_seconds: int = Field(default=900, ge=60, le=86400)
     max_agent_iterations: int = Field(default=3, ge=1, le=6)
     max_context_tokens: int = Field(default=6000, ge=500, le=64000)
 

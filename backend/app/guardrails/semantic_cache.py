@@ -56,6 +56,7 @@ def compute_config_fingerprint(config: RetrievalConfig) -> str:
         "lim": config.enable_lost_in_middle,
         "crag": config.enable_crag,
         "self_rag": config.enable_self_rag,
+        "web": config.enable_web_search,
         "docs": sorted(config.doc_ids) if config.doc_ids else None,
     }
     raw = json.dumps(relevant, sort_keys=True).encode("utf-8")

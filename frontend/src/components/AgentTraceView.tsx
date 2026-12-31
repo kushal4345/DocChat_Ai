@@ -16,6 +16,7 @@ import {
   Database,
   FileSearch,
   GitBranch,
+  Globe,
   Layers,
   ShieldCheck,
   Sparkles,
@@ -50,6 +51,13 @@ function stageTone(stage: string): {
         accent: 'var(--ochre)',
         soft: 'var(--ochre-soft)',
         border: 'var(--ochre-border)',
+      };
+    case 'web_search':
+      return {
+        icon: Globe,
+        accent: 'var(--marine)',
+        soft: 'var(--marine-soft)',
+        border: 'var(--marine-border)',
       };
     case 'router':
     case 'hybrid_search':

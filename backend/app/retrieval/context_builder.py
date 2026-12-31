@@ -124,8 +124,13 @@ class ContextBuilder:
         parents_expanded = 0
 
         if enable_parent_expansion:
-            parent_ids = [c.parent_id for c in filtered]
-            parent_map = await self._db.get_parent_chunks_by_ids(parent_ids)
+            # Skip DB parent lookups for live web results (they carry full snippets directly)
+            parent_ids = [c.parent_id for c in filtered if c.source_type != "web"]
+            parent_map = (
+                await self._db.get_parent_chunks_by_ids(parent_ids)
+                if parent_ids
+                else {}
+            )
             seen_parents: set[str] = set()
 
             for chunk in filtered:
@@ -133,13 +138,16 @@ class ContextBuilder:
                     continue
                 seen_parents.add(chunk.parent_id)
                 copy = chunk.model_copy()
-                parent = parent_map.get(chunk.parent_id)
-                if parent is not None:
-                    copy.context_text = parent.text
-                    if len(parent.text) > len(chunk.text):
-                        parents_expanded += 1
-                else:
+                if chunk.source_type == "web":
                     copy.context_text = chunk.text
+                else:
+                    parent = parent_map.get(chunk.parent_id)
+                    if parent is not None:
+                        copy.context_text = parent.text
+                        if len(parent.text) > len(chunk.text):
+                            parents_expanded += 1
+                    else:
+                        copy.context_text = chunk.text
                 expanded.append(copy)
         else:
             expanded = [c.model_copy() for c in filtered]
@@ -163,10 +171,16 @@ class ContextBuilder:
         used_tokens = 0
 
         for idx, chunk in enumerate(ordered, start=1):
-            header = (
-                f"[SOURCE {idx} | Document: {chunk.document_name} | "
-                f"Section: {chunk.section_title} | Page: {chunk.page_number}]"
-            )
+            if chunk.source_type == "web":
+                header = (
+                    f"[SOURCE {idx} | Web: {chunk.document_name} | "
+                    f"Title: {chunk.section_title} | URL: {chunk.source_url or 'N/A'}]"
+                )
+            else:
+                header = (
+                    f"[SOURCE {idx} | Document: {chunk.document_name} | "
+                    f"Section: {chunk.section_title} | Page: {chunk.page_number}]"
+                )
             block_text = f"{header}\n{chunk.context_text}"
             block_tokens = count_tokens(block_text)
 

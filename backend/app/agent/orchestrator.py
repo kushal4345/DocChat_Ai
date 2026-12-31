@@ -62,7 +62,7 @@ from app.agent.citations import (
     GROUNDED_RAG_SYSTEM_PROMPT,
     sanitize_and_build_citations,
 )
-from app.agent.grader import CRAGGrader, SelfRAGVerifier
+from app.agent.grader import CRAGGradeOutcome, CRAGGrader, SelfRAGVerifier
 from app.agent.router import QueryRouter
 from app.agent.tools import AgentToolbelt
 from app.core.config import Settings
@@ -270,6 +270,7 @@ class AgenticRAGOrchestrator:
                     query=query,
                     documents=documents,
                     scoped_doc_ids=config.doc_ids,
+                    enable_web_search=config.enable_web_search,
                 )
             prompt_tokens += decision.prompt_tokens
             completion_tokens += decision.completion_tokens
@@ -398,16 +399,19 @@ class AgenticRAGOrchestrator:
                 )
 
             # -----------------------------------------------------------------
-            # ROUTE C / D: SIMPLE_RAG, MULTI_HOP_RAG, or COMPARE_DOCS
+            # ROUTE C / D / E: SIMPLE_RAG, MULTI_HOP_RAG, COMPARE_DOCS, or WEB_SEARCH
             # STEP 4: Pre-Retrieval Query Transformation
             # -----------------------------------------------------------------
+            is_web_route = (
+                decision.route == RouteType.WEB_SEARCH and config.enable_web_search
+            )
             with measure_ms() as t:
                 transformed = await self._transformer.transform(
                     query=query,
                     history=history,
                     enable_rewrite=config.enable_query_rewrite,
-                    enable_multi_query=config.enable_multi_query,
-                    enable_hyde=config.enable_hyde,
+                    enable_multi_query=False if is_web_route else config.enable_multi_query,
+                    enable_hyde=False if is_web_route else config.enable_hyde,
                     decompose=(decision.route == RouteType.MULTI_HOP_RAG),
                 )
             prompt_tokens += transformed.prompt_tokens
@@ -430,11 +434,32 @@ class AgenticRAGOrchestrator:
             )
 
             # -----------------------------------------------------------------
-            # STEP 5: Iterative Agentic Retrieval + Reranking + CRAG Loop
+            # STEP 5: Iterative Agentic Retrieval + Reranking + CRAG (+ Web Fallback)
             # -----------------------------------------------------------------
             selected_chunks: list[RetrievedChunk] = []
 
-            if decision.route == RouteType.COMPARE_DOCS:
+            if is_web_route:
+                with measure_ms() as t:
+                    selected_chunks, web_diag = await self._tools.web_search(
+                        query=transformed.standalone_query,
+                    )
+                await record_step(
+                    "web_search",
+                    f"Live Web Search ({web_diag['backend']})",
+                    (
+                        f"Queried {web_diag['backend']} for '{transformed.standalone_query}' -> "
+                        f"retrieved {web_diag['result_count']} sanitized web source(s)"
+                        + (" [Redis Cache HIT]" if web_diag.get("cache_hit") else "")
+                        + (
+                            f" ({web_diag['neutralized_count']} injection attempt(s) scrubbed)"
+                            if web_diag.get("neutralized_count")
+                            else ""
+                        )
+                    ),
+                    t.duration_ms,
+                    {**web_diag, "trigger": "explicit_web_route"},
+                )
+            elif decision.route == RouteType.COMPARE_DOCS:
                 active_docs = (
                     [d for d in documents if d.doc_id in set(config.doc_ids)]
                     if config.doc_ids
@@ -457,6 +482,7 @@ class AgenticRAGOrchestrator:
                 active_queries = list(transformed.search_queries)
                 active_hyde = transformed.hyde_passage
                 max_iters = config.max_agent_iterations if config.enable_crag else 1
+                last_crag: CRAGGradeOutcome | None = None
 
                 for iteration in range(1, max_iters + 1):
                     # 5a. Hybrid Search (Dense + BM25 + Weighted RRF) + Rerank + MMR
@@ -493,20 +519,23 @@ class AgenticRAGOrchestrator:
                             query=transformed.standalone_query,
                             chunks=reranked,
                         )
+                    last_crag = crag
                     prompt_tokens += crag.prompt_tokens
                     completion_tokens += crag.completion_tokens
+
+                    if crag.needs_correction and iteration < max_iters:
+                        crag_status = "Weak evidence — self-correcting query!"
+                    elif crag.needs_correction and config.enable_web_search:
+                        crag_status = "Weak local evidence — escalating to CRAG Web Search fallback!"
+                    else:
+                        crag_status = "Evidence accepted."
 
                     await record_step(
                         "crag",
                         f"CRAG Relevance Grader (Pass {iteration})",
                         (
                             f"Relevant={crag.relevant_count}, Ambiguous={crag.ambiguous_count}, "
-                            f"Dropped={crag.dropped_count} | "
-                            + (
-                                "Weak evidence — self-correcting query!"
-                                if crag.needs_correction and iteration < max_iters
-                                else "Evidence accepted."
-                            )
+                            f"Dropped={crag.dropped_count} | {crag_status}"
                         ),
                         t.duration_ms,
                         {
@@ -535,6 +564,60 @@ class AgenticRAGOrchestrator:
                     active_queries = list(dict.fromkeys(next_queries))
                     active_hyde = None
 
+                # 5c. Textbook CRAG Web Search Fallback (Yan et al., 2024):
+                # Only triggers when opt-in `enable_web_search=True` AND local
+                # corpus retrieval yielded 0 hits or remained weak after CRAG!
+                needs_web_fallback = config.enable_web_search and (
+                    not selected_chunks
+                    or (last_crag is not None and last_crag.needs_correction)
+                )
+                if needs_web_fallback:
+                    fallback_query = (
+                        last_crag.refined_query
+                        if (last_crag is not None and last_crag.refined_query)
+                        else transformed.standalone_query
+                    )
+                    with measure_ms() as t:
+                        web_chunks, web_diag = await self._tools.web_search(
+                            query=fallback_query,
+                        )
+
+                    if web_chunks:
+                        if (
+                            last_crag is not None
+                            and last_crag.relevant_count == 0
+                            and last_crag.ambiguous_count == 0
+                        ):
+                            # CRAG "Incorrect" state: drop irrelevant local doc noise
+                            selected_chunks = web_chunks
+                            blend_mode = "replaced_irrelevant_docs"
+                        elif last_crag is not None and last_crag.kept_chunks:
+                            # CRAG "Ambiguous" state: blend top local docs + live web
+                            selected_chunks = [*last_crag.kept_chunks[:2], *web_chunks]
+                            blend_mode = "blended_docs_and_web"
+                        else:
+                            selected_chunks = web_chunks
+                            blend_mode = "web_only_fallback"
+                    else:
+                        blend_mode = "web_unavailable"
+
+                    await record_step(
+                        "web_search",
+                        f"CRAG Web Search Fallback ({web_diag['backend']})",
+                        (
+                            f"Local corpus lacked strong evidence -> queried {web_diag['backend']} "
+                            f"for '{fallback_query}' and fetched {web_diag['result_count']} web source(s)"
+                            + (" [Redis Cache HIT]" if web_diag.get("cache_hit") else "")
+                            + (
+                                f" ({web_diag['neutralized_count']} injection attempt(s) scrubbed)"
+                                if web_diag.get("neutralized_count")
+                                else ""
+                            )
+                        ),
+                        t.duration_ms,
+                        {**web_diag, "blend_mode": blend_mode, "trigger": "crag_fallback"},
+                    )
+
             # -----------------------------------------------------------------
             # STEP 6: Context Engineering (Parent Expansion + Reorder + Budget)
             # -----------------------------------------------------------------
@@ -562,12 +645,17 @@ class AgenticRAGOrchestrator:
                 ctx_stats,
             )
 
-            # Edge case: no relevant evidence found in corpus
+            # Edge case: no relevant evidence found in corpus (or web if enabled)
             if not final_chunks:
                 no_info = (
                     "I could not find relevant evidence in the currently indexed documents "
                     "to answer that question reliably. Try uploading a document covering "
-                    "this topic or broadening your query."
+                    "this topic, broadening your query"
+                    + (
+                        ", or enabling Web Search for external topics."
+                        if not config.enable_web_search
+                        else "."
+                    )
                 )
                 if on_token:
                     await on_token(no_info)
@@ -882,12 +970,16 @@ class AgenticRAGOrchestrator:
         await self._db.add_chat_message(request.session_id, "user", query)
         await self._db.add_chat_message(request.session_id, "assistant", answer)
 
-        # Store grounded responses into Redis Semantic Cache for instant future hits
+        # Store grounded document-only responses into 24-hour Redis L1 Semantic Cache.
+        # Responses containing live web citations rely on the short-TTL (15m) Layer-5
+        # Web Search Cache instead so live external facts never go stale for 24 hours!
+        has_web_citations = any(c.source_type == "web" for c in citations)
         if (
             self._settings.enable_semantic_cache
             and request.config.enable_semantic_cache
             and query_embedding is not None
             and citations
+            and not has_web_citations
             and (verification is None or verification.is_grounded)
         ):
             await self._cache.store(

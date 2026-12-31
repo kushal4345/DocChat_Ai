@@ -16,7 +16,8 @@ export type RouteType =
   | 'simple_rag'
   | 'multi_hop_rag'
   | 'summarize_doc'
-  | 'compare_docs';
+  | 'compare_docs'
+  | 'web_search';
 
 export interface DocumentRecord {
   doc_id: string;
@@ -88,6 +89,7 @@ export interface RetrievalConfig {
   enable_hyde: boolean;
   enable_crag: boolean;
   enable_self_rag: boolean;
+  enable_web_search: boolean;
   enable_semantic_cache: boolean;
   max_agent_iterations: number;
   doc_ids: string[] | null;
@@ -111,6 +113,7 @@ export const DEFAULT_RETRIEVAL_CONFIG: RetrievalConfig = {
   enable_hyde: false,
   enable_crag: true,
   enable_self_rag: true,
+  enable_web_search: false,
   enable_semantic_cache: true,
   max_agent_iterations: 3,
   doc_ids: null,
@@ -132,6 +135,8 @@ export interface Citation {
   final_score: number;
   retrieval_methods: string[];
   cited_in_answer: boolean;
+  source_type?: 'document' | 'web';
+  source_url?: string | null;
 }
 
 export interface AgentStep {
@@ -240,6 +245,7 @@ export interface TelemetrySummary {
     embedding_cache_misses?: number;
     embedding_cache_hit_rate?: number;
     prompt_cache_handles_reused?: number;
+    web_search_cache_hits?: number;
   };
   recent_traces: Array<{
     id: number;
@@ -268,6 +274,7 @@ export interface SystemInfo {
   embedding_dim: number;
   database_backend?: string;
   cache_backend?: string;
+  web_search_backend?: string;
   prompt_caching_enabled?: boolean;
   vector_store_mode: string;
   documents_count: number;

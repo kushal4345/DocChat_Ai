@@ -481,6 +481,20 @@ wheels = [
 ]
 
 [[package]]
+name = "ddgs"
+version = "9.16.3"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "click" },
+    { name = "lxml" },
+    { name = "primp" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/c3/73/6d0875b45a65a55ce276bbd31e8a4a23e4165fa1f9934f1e95030b7a6ff4/ddgs-9.16.3.tar.gz", hash = "sha256:45d4c8704c6e9f138de359243f22845fb1c146c5a23f6e5701e3a9fd98457c1e", size = 38533, upload-time = "2026-12-29T02:32:24.109Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/c1/49/6b1d098bee73a3489deb4dfff4dee8dacd38b0c887679d0825b8fe434230/ddgs-9.16.3-py3-none-any.whl", hash = "sha256:b3dba38c508da982f90e2a071a7bac3287e5fd703e70a5c87a45d6081b3e5912", size = 47942, upload-time = "2026-12-29T02:32:23.106Z" },
+]
+
+[[package]]
 name = "distro"
 version = "1.9.0"
 source = { registry = "https://pypi.org/simple" }
@@ -496,6 +510,7 @@ source = { editable = "." }
 dependencies = [
     { name = "asyncpg" },
     { name = "beautifulsoup4" },
+    { name = "ddgs" },
     { name = "fastapi" },
     { name = "flashrank" },
     { name = "google-genai" },
@@ -528,6 +543,7 @@ dev = [
 requires-dist = [
     { name = "asyncpg", specifier = ">=0.30.0" },
     { name = "beautifulsoup4", specifier = ">=4.12.3" },
+    { name = "ddgs", specifier = ">=9.0.0" },
     { name = "fastapi", specifier = ">=0.115.0" },
     { name = "flashrank", specifier = ">=0.2.10" },
     { name = "google-genai", specifier = ">=1.0.0" },
@@ -1494,6 +1510,46 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/22/0e/f2d4cbf18d54a7c0f9e677e2bbdbb9ce2412cd351c46d7fa2c44625a926f/portalocker-4.5.0.tar.gz", hash = "sha256:80a98b111507da89685729816248e2d52e29fa78fd2523ae1b64b55817690fce", size = 435867, upload-time = "2026-12-16T08:59:40.272Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/0f/fc/5c9d32778942b254dbe29528cce6318f23bea0200a9c1b71173baffc72e1/portalocker-4.5.0-py3-none-any.whl", hash = "sha256:a7155dbbf4b07379980cc01bd2cd367bbb5fcf9646703cd9193ed364a9730c1a", size = 166169, upload-time = "2026-12-16T08:59:38.676Z" },
+]
+
+[[package]]
+name = "primp"
+version = "2.1.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/0f/4e/179175499a641109380b1a7ab988febbf37657d5300d2f1e690a49c40e54/primp-2.1.0.tar.gz", hash = "sha256:7f4a1254648a84a22177bfb4e9c703354efadca9619464b06449f3804addd8ef", size = 1202639, upload-time = "2026-12-29T01:29:27.406Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/5c/83/ccb1686926b5a5fa94d24f56a51cf557a6340c5272c962f20afa5e1928c5/primp-2.1.0-cp310-abi3-android_24_arm64_v8a.whl", hash = "sha256:c0222fdb0356d7211a53d0e4b1854df4459cb9c4ce32ec8fadb2d89d8a7a5c1e", size = 7709475, upload-time = "2026-12-29T01:28:41.32Z" },
+    { url = "https://files.pythonhosted.org/packages/91/d9/b69250ffebcb72b6d387204e22eb6b56988e98a185ecffaee614f2b849ee/primp-2.1.0-cp310-abi3-android_24_x86_64.whl", hash = "sha256:7a50def41dcfc92c1dfc729e902ebd476ca83bc181a71f9962e4d8b73a8c33cd", size = 8064255, upload-time = "2026-12-29T01:28:42.942Z" },
+    { url = "https://files.pythonhosted.org/packages/c0/c0/489f09cdc02b63cd4c1ec74f3c45dbb22c2dc7e9e34ec769bf79a30592df/primp-2.1.0-cp310-abi3-macosx_10_12_x86_64.whl", hash = "sha256:be590d94b4eff26dccc4deeef9a312ffadffc680ee20d7f760b14dd31e61d6e9", size = 7690889, upload-time = "2026-12-29T01:28:44.849Z" },
+    { url = "https://files.pythonhosted.org/packages/3d/49/133c81fa026d553b9a9c60176b63ff142860bc8e2fc43da2d15cd43298f1/primp-2.1.0-cp310-abi3-macosx_11_0_arm64.whl", hash = "sha256:4fe39166572eba0305ef7030571adcdaded6effd80dd44527f451e9867c571ae", size = 7297811, upload-time = "2026-12-29T01:28:46.429Z" },
+    { url = "https://files.pythonhosted.org/packages/a1/ce/1c2bdfe7db68018ad04e0e0647baf738f4350b32af19c05937bc1d81d37c/primp-2.1.0-cp310-abi3-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:a3edf284871b963b8fbd6c9fdb4d7c9bdb4dbe2211e18042bcebded1d09fadc5", size = 7648062, upload-time = "2026-12-29T01:28:47.915Z" },
+    { url = "https://files.pythonhosted.org/packages/01/bd/ffa81465b1bb0e8cff5139c8a13d8993f6f1843dfdf403b1aaa285d267df/primp-2.1.0-cp310-abi3-manylinux2014_armv7l.manylinux_2_17_armv7l.whl", hash = "sha256:24dc5ed363c6e65a5aa4d9ece35f7fd7299904ec5fbb6614197a7437fc3dc993", size = 7126949, upload-time = "2026-12-29T01:28:49.488Z" },
+    { url = "https://files.pythonhosted.org/packages/19/3e/90e30dba5ff9e5958093e43f67ef64a9d0841df58b1eee883f176b3b6e07/primp-2.1.0-cp310-abi3-manylinux2014_i686.manylinux_2_17_i686.whl", hash = "sha256:3681ca88f64e93aadcb3be3c2ea2736b631d9384e3dd4735428363d55ca3c838", size = 7712275, upload-time = "2026-12-29T01:28:50.765Z" },
+    { url = "https://files.pythonhosted.org/packages/83/1d/178d245b5af21b4f83cb1626709376901a1a88df0880035f040541bb0be6/primp-2.1.0-cp310-abi3-manylinux2014_s390x.manylinux_2_17_s390x.whl", hash = "sha256:9b0c122167182a550f983c2991428f7c22898aceedd2c667872b6fcef9eedcc1", size = 7945058, upload-time = "2026-12-29T01:28:52.153Z" },
+    { url = "https://files.pythonhosted.org/packages/23/7e/0baf39cfe0a7fe36ce79a37ac6985fdb302afc12ce482f0503b38e5ea29c/primp-2.1.0-cp310-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:3f13156881f42fcff031398ef036691e3dad36fc6ccd9878a971d982d0ad758d", size = 7981810, upload-time = "2026-12-29T01:28:53.508Z" },
+    { url = "https://files.pythonhosted.org/packages/e5/45/11c3b48b482c3206b98576d557d19d1a5ac4ebdc3f2183fdfd2fae5bde32/primp-2.1.0-cp310-abi3-manylinux_2_28_ppc64le.whl", hash = "sha256:e37f1d52bf6b619e57efaa785f2a9e68c76c09f3345d57d3da727166b40c509e", size = 8142852, upload-time = "2026-12-29T01:28:55.224Z" },
+    { url = "https://files.pythonhosted.org/packages/e3/4a/7f0a46513eed028cd1362131b84b7a2e24e5ef4b6af908f4c78c7a5e9860/primp-2.1.0-cp310-abi3-musllinux_1_2_aarch64.whl", hash = "sha256:62c433a32b053d6fb7403ce9002ebf693f2d055bacc72c4954776995fbe5c15d", size = 7813170, upload-time = "2026-12-29T01:28:56.528Z" },
+    { url = "https://files.pythonhosted.org/packages/e3/ea/da25c1c97da85f023337df98302da3f82b3db0fd0c9e6aeee2e1448fa608/primp-2.1.0-cp310-abi3-musllinux_1_2_armv7l.whl", hash = "sha256:b8ab6e721ff01d50a4e91b34b5f4500f111025ae5fea4127a27f4d9ea29ab893", size = 7354082, upload-time = "2026-12-29T01:28:57.818Z" },
+    { url = "https://files.pythonhosted.org/packages/30/44/19b751e9673a59feb584535dc3a4f6846e3ddb15751db0f553b841ad3d5f/primp-2.1.0-cp310-abi3-musllinux_1_2_i686.whl", hash = "sha256:5fbd5fec17b1b901c8c63d2cc4f70e5efb958ddde67be4d70ee54c8330f96805", size = 7775726, upload-time = "2026-12-29T01:28:59.029Z" },
+    { url = "https://files.pythonhosted.org/packages/c0/01/678a601f73dd35c369d4e1202f688543c2cdbbb48b5b84adf96773106f8b/primp-2.1.0-cp310-abi3-musllinux_1_2_x86_64.whl", hash = "sha256:f7418589145c6db1db8b37771392f60891a872607beb4c2eb53f0f724cb629b4", size = 8259801, upload-time = "2026-12-29T01:29:00.44Z" },
+    { url = "https://files.pythonhosted.org/packages/69/f5/4ea4970ef07a5c377d2f263c832495c3bfb46abf48e9efc326513f5eeee8/primp-2.1.0-cp310-abi3-win32.whl", hash = "sha256:eac47d0a3f033bafaf99e3bde4005eb06ff9bd6dacff6226e65816d847d436f8", size = 7022397, upload-time = "2026-12-29T01:29:01.962Z" },
+    { url = "https://files.pythonhosted.org/packages/84/e4/875e5737c1ce4181d5d0181ea361930670bc0b097ca5587c27dfed918909/primp-2.1.0-cp310-abi3-win_amd64.whl", hash = "sha256:9ea2aea60d657e3657a23bb65d3e8049e52e5ef9a67a0462e60a62a98335dcd6", size = 7908167, upload-time = "2026-12-29T01:29:03.664Z" },
+    { url = "https://files.pythonhosted.org/packages/73/6c/87dc13c7e2aa7a9a7df72b754342f9cf8050e0942313f31b66b9b0f399b6/primp-2.1.0-cp310-abi3-win_arm64.whl", hash = "sha256:1eb6b87ebe64de39df67dc16df07424075dcfa4a841d836972e6064c2c6e1ca6", size = 7656048, upload-time = "2026-12-29T01:29:04.944Z" },
+    { url = "https://files.pythonhosted.org/packages/86/ee/293cd6c75c02f3e58366f083224587960666bd1ad79f85475238e2e8e297/primp-2.1.0-cp314-cp314t-macosx_10_12_x86_64.whl", hash = "sha256:1d084ed253f0e8f17c895d2ebce032390755b3aaa6d7bfa6d65446da9c88212a", size = 7703077, upload-time = "2026-12-29T01:29:06.43Z" },
+    { url = "https://files.pythonhosted.org/packages/64/f4/1179fe01dd61b20a571432f237ee332055e3a936527bcc1403ddfb1d88fe/primp-2.1.0-cp314-cp314t-macosx_11_0_arm64.whl", hash = "sha256:def284c0a405353d165e3326f8d10b6ad610ee21f16aea0968c715c4515feb2c", size = 7290302, upload-time = "2026-12-29T01:29:07.696Z" },
+    { url = "https://files.pythonhosted.org/packages/6c/71/34c75421cd1353f70486a6ac72daed2cc8a7199f796042e5d7231545b7ed/primp-2.1.0-cp314-cp314t-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:1f5b1a2a54662f8af171f4de93409a9bfb6f299d34918bef95d41c8f57fb1ab9", size = 7642517, upload-time = "2026-12-29T01:29:09.211Z" },
+    { url = "https://files.pythonhosted.org/packages/a5/4a/caee28f08db583ebbac6969d21d054c4c96a0fbceb9a474522af2c57a3a0/primp-2.1.0-cp314-cp314t-manylinux2014_armv7l.manylinux_2_17_armv7l.whl", hash = "sha256:143577eaa9c4acb30354b5da7608fc4ad04fe3d5a793705a54982d386dca7818", size = 7124630, upload-time = "2026-12-29T01:29:10.589Z" },
+    { url = "https://files.pythonhosted.org/packages/48/f0/53e8c7e07536ec20646740e12c68602b0b96df8ebea658bba4ae9ba1844e/primp-2.1.0-cp314-cp314t-manylinux2014_i686.manylinux_2_17_i686.whl", hash = "sha256:288e6a0f8a643f818fec42c3d768e9173bdf8c06851aa461e0f9241e7e0571f6", size = 7699116, upload-time = "2026-12-29T01:29:12.089Z" },
+    { url = "https://files.pythonhosted.org/packages/81/ba/6c3903dc094b5fa6f55051b93953aed9b7e6519e4620e07849c302198dc3/primp-2.1.0-cp314-cp314t-manylinux2014_s390x.manylinux_2_17_s390x.whl", hash = "sha256:5139d043eb912613a49c464e48072fb74aa50da3d726eac586a515971d59f89c", size = 7949201, upload-time = "2026-12-29T01:29:13.372Z" },
+    { url = "https://files.pythonhosted.org/packages/2c/31/aa92b7b68334f83b1f5f8dddaf827b1a4c4233aee94b74c348d11163083c/primp-2.1.0-cp314-cp314t-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:ad063dea8ae65e222ec017f95d9f2694868aacf49f9e23eaf60af229c38de324", size = 7981621, upload-time = "2026-12-29T01:29:14.771Z" },
+    { url = "https://files.pythonhosted.org/packages/a8/0d/7f509a5bed40b48acd1fb090007377f73c56d20cac320acd0f94e680e524/primp-2.1.0-cp314-cp314t-manylinux_2_28_ppc64le.whl", hash = "sha256:22a61a3ef0a3361e3e4149a65da3be50f1ef1180c998b60c8d8563b0c19d8058", size = 8139684, upload-time = "2026-12-29T01:29:16.104Z" },
+    { url = "https://files.pythonhosted.org/packages/c0/23/6cce15ba281eed21d94a271dcd34899521f926171e0b2e5ffc73fbb0526d/primp-2.1.0-cp314-cp314t-musllinux_1_2_aarch64.whl", hash = "sha256:97435af030db28a9f683e2f0beb0f99cb2578833489424aba28ebfefc4f4806c", size = 7812972, upload-time = "2026-12-29T01:29:17.627Z" },
+    { url = "https://files.pythonhosted.org/packages/ef/1a/595602b8610cf3eb43e7675aadb39344ae0a7382617aad506a9cae1ba548/primp-2.1.0-cp314-cp314t-musllinux_1_2_armv7l.whl", hash = "sha256:4353e6499fad60380911adb2bb73a7c8a39b010a3293bebb9db22730b5eb358b", size = 7353786, upload-time = "2026-12-29T01:29:18.961Z" },
+    { url = "https://files.pythonhosted.org/packages/0f/b7/48aa57802b1a997f5e3248a1d92d1c156fdedbc9557e8d92d5f920cb1c87/primp-2.1.0-cp314-cp314t-musllinux_1_2_i686.whl", hash = "sha256:4d9a87c4fea58c5ca0450b1935457d58027e0ae23854e64d12caa746298efb09", size = 7761097, upload-time = "2026-12-29T01:29:20.296Z" },
+    { url = "https://files.pythonhosted.org/packages/92/14/ebb45c19222af3de4d90fcc7aa674c56e3c897000a77b2c70ed2ab23d865/primp-2.1.0-cp314-cp314t-musllinux_1_2_x86_64.whl", hash = "sha256:6b45adc431d2a61617f7ec0ec42a9cd0549e4ccb67ff3bdbfed46ee0512f8ead", size = 8258447, upload-time = "2026-12-29T01:29:21.721Z" },
+    { url = "https://files.pythonhosted.org/packages/4c/be/1744762911c76178cd5658c49850718cb9136deed66c9370f3084aa69906/primp-2.1.0-cp314-cp314t-win32.whl", hash = "sha256:67bc4692af15654e530900bcc17f1d102b6f6385b6915245075efe8b60f8f502", size = 7016063, upload-time = "2026-12-29T01:29:22.932Z" },
+    { url = "https://files.pythonhosted.org/packages/2b/17/8e696761fc3c49158666aba9edcc5c902584aa8daa1d0a444fe06e1e5095/primp-2.1.0-cp314-cp314t-win_amd64.whl", hash = "sha256:5f0e20cd1ff31a7bd317b265c23bae5b7fabb89afe8bbf3b26af0c3e7084539d", size = 7897785, upload-time = "2026-12-29T01:29:24.584Z" },
+    { url = "https://files.pythonhosted.org/packages/40/f5/b3f6498f445b576e4c0eabf477a32c445e6145032a026b4eec426153f18b/primp-2.1.0-cp314-cp314t-win_arm64.whl", hash = "sha256:a1ddab7cb783ac3779b2decf9643e7bb933b51a7e7a0f408d1f05377c78ee804", size = 7649599, upload-time = "2026-12-29T01:29:26.184Z" },
 ]
 
 [[package]]

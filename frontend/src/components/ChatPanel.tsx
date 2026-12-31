@@ -20,6 +20,7 @@ import {
   Clock,
   Copy,
   CornerDownLeft,
+  Globe,
   SlidersHorizontal,
   Sparkles,
   Trash2,
@@ -34,10 +35,12 @@ interface ChatPanelProps {
   documents: DocumentRecord[];
   selectedDocIds: string[];
   config: RetrievalConfig;
+  webSearchBackend?: string;
   onSend: (query: string) => void;
   onClearChat: () => void;
   onInspectCitation: (citations: Citation[], index: number) => void;
   onOpenRagLab: () => void;
+  onToggleWebSearch: () => void;
 }
 
 const PROMPT_SPECIMENS = [
@@ -81,18 +84,31 @@ function renderInlineSegments(
       const num = Number(citeMatch[1]);
       const cite = citations.find((c) => c.index === num);
       if (cite) {
+        const isWeb = cite.source_type === 'web';
         return (
           <button
             key={idx}
             type="button"
             onClick={() => onClickCitation(num)}
-            title={`${cite.document_name} · ${cite.section_title} (p.${cite.page_number})`}
+            title={
+              isWeb
+                ? `LIVE WEB · ${cite.document_name} · ${cite.section_title}`
+                : `${cite.document_name} · ${cite.section_title} (p.${cite.page_number})`
+            }
             className="inline-flex items-center justify-center mx-0.5 px-1.5 py-[1px] rounded font-mono-tech text-[10.5px] font-bold align-baseline transition-transform hover:-translate-y-[1px] cursor-pointer"
-            style={{
-              backgroundColor: 'var(--accent-soft)',
-              color: 'var(--accent)',
-              border: '1px solid var(--border-accent)',
-            }}
+            style={
+              isWeb
+                ? {
+                    backgroundColor: 'var(--marine-soft)',
+                    color: 'var(--marine)',
+                    border: '1px solid var(--marine-border)',
+                  }
+                : {
+                    backgroundColor: 'var(--accent-soft)',
+                    color: 'var(--accent)',
+                    border: '1px solid var(--border-accent)',
+                  }
+            }
           >
             {num}
           </button>
@@ -186,10 +202,12 @@ export function ChatPanel({
   documents,
   selectedDocIds,
   config,
+  webSearchBackend,
   onSend,
   onClearChat,
   onInspectCitation,
   onOpenRagLab,
+  onToggleWebSearch,
 }: ChatPanelProps) {
   const [input, setInput] = useState('');
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -221,16 +239,20 @@ export function ChatPanel({
     { label: `${config.retrieval_mode.toUpperCase()} RRF`, active: true, tone: 'var(--marine)' },
     { label: config.reranker_backend.toUpperCase(), active: config.reranker_backend !== 'none', tone: 'var(--accent)' },
     { label: 'CRAG', active: config.enable_crag, tone: 'var(--ochre)' },
+    { label: 'Web CRAG', active: config.enable_web_search, tone: 'var(--marine)' },
     { label: 'KV Prefix', active: true, tone: 'var(--marine)' },
     { label: 'Self-RAG', active: config.enable_self_rag, tone: 'var(--pine)' },
   ];
 
-  const scopeLabel =
+  const baseScope =
     selectedDocIds.length > 0
       ? `Scoped to ${selectedDocIds.length} doc${selectedDocIds.length > 1 ? 's' : ''}`
       : documents.length > 0
         ? `Searching all ${documents.length} archived doc${documents.length > 1 ? 's' : ''}`
         : 'No documents indexed yet';
+  const scopeLabel = config.enable_web_search
+    ? `${baseScope} · + Live Web`
+    : baseScope;
 
   return (
     <div className="flex-1 flex flex-col min-w-0 h-full">
@@ -479,38 +501,47 @@ export function ChatPanel({
                             <BookOpen className="w-3 h-3" />
                             Citations
                           </span>
-                          {citations.map((c) => (
-                            <button
-                              key={`${c.chunk_id}-${c.index}`}
-                              type="button"
-                              onClick={() => onInspectCitation(citations, c.index)}
-                              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] transition-all cursor-pointer"
-                              style={{
-                                backgroundColor: 'var(--bg-surface-2)',
-                                border: '1px solid var(--border-subtle)',
-                                color: 'var(--ink-primary)',
-                              }}
-                              onMouseEnter={(e) => {
-                                e.currentTarget.style.borderColor = 'var(--accent)';
-                              }}
-                              onMouseLeave={(e) => {
-                                e.currentTarget.style.borderColor = 'var(--border-subtle)';
-                              }}
-                            >
-                              <span
-                                className="font-mono-tech font-bold text-[10.5px]"
-                                style={{ color: 'var(--accent)' }}
+                          {citations.map((c) => {
+                            const isWeb = c.source_type === 'web';
+                            return (
+                              <button
+                                key={`${c.chunk_id}-${c.index}`}
+                                type="button"
+                                onClick={() => onInspectCitation(citations, c.index)}
+                                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] transition-all cursor-pointer"
+                                style={{
+                                  backgroundColor: isWeb ? 'var(--marine-soft)' : 'var(--bg-surface-2)',
+                                  border: `1px solid ${isWeb ? 'var(--marine-border)' : 'var(--border-subtle)'}`,
+                                  color: 'var(--ink-primary)',
+                                }}
+                                onMouseEnter={(e) => {
+                                  e.currentTarget.style.borderColor = isWeb ? 'var(--marine)' : 'var(--accent)';
+                                }}
+                                onMouseLeave={(e) => {
+                                  e.currentTarget.style.borderColor = isWeb ? 'var(--marine-border)' : 'var(--border-subtle)';
+                                }}
                               >
-                                [{c.index}]
-                              </span>
-                              <span className="max-w-[150px] truncate font-medium">
-                                {c.document_name}
-                              </span>
-                              <span className="font-mono-tech text-[10px]" style={{ color: 'var(--ink-muted)' }}>
-                                p.{c.page_number}
-                              </span>
-                            </button>
-                          ))}
+                                <span
+                                  className="font-mono-tech font-bold text-[10.5px]"
+                                  style={{ color: isWeb ? 'var(--marine)' : 'var(--accent)' }}
+                                >
+                                  [{c.index}]
+                                </span>
+                                {isWeb && (
+                                  <Globe className="w-3 h-3 shrink-0" style={{ color: 'var(--marine)' }} />
+                                )}
+                                <span className="max-w-[150px] truncate font-medium">
+                                  {c.document_name}
+                                </span>
+                                <span
+                                  className="font-mono-tech text-[10px]"
+                                  style={{ color: isWeb ? 'var(--marine)' : 'var(--ink-muted)' }}
+                                >
+                                  {isWeb ? 'WEB' : `p.${c.page_number}`}
+                                </span>
+                              </button>
+                            );
+                          })}
                         </div>
                       )}
 
@@ -592,6 +623,32 @@ export function ChatPanel({
           <div className="flex items-center justify-between px-2 pt-0.5 text-[10.5px] font-mono-tech">
             <span style={{ color: 'var(--ink-muted)' }}>{scopeLabel}</span>
             <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={onToggleWebSearch}
+                title={
+                  config.enable_web_search
+                    ? `Live Web Search ON (${webSearchBackend || 'duckduckgo'}) — enables CRAG web fallback & direct web queries`
+                    : 'Web Search OFF (privacy-first local docs only) — click to enable live web search & CRAG fallback'
+                }
+                className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md transition-all cursor-pointer"
+                style={
+                  config.enable_web_search
+                    ? {
+                        backgroundColor: 'var(--marine-soft)',
+                        color: 'var(--marine)',
+                        border: '1px solid var(--marine-border)',
+                      }
+                    : {
+                        backgroundColor: 'var(--bg-tray)',
+                        color: 'var(--ink-muted)',
+                        border: '1px solid transparent',
+                      }
+                }
+              >
+                <Globe className="w-2.5 h-2.5" />
+                <span>{config.enable_web_search ? 'Web ON' : 'Web Off'}</span>
+              </button>
               <button
                 type="button"
                 onClick={onOpenRagLab}

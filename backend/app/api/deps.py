@@ -49,6 +49,7 @@ from app.retrieval.context_builder import ContextBuilder
 from app.retrieval.hybrid_search import HybridRetriever
 from app.retrieval.query_transform import QueryTransformer
 from app.retrieval.reranker import RerankerService
+from app.retrieval.web_search import WebSearchService
 from app.storage.bm25_store import BM25Store
 from app.storage.postgres_store import PostgresStore
 from app.storage.redis_store import RedisCacheStore
@@ -73,6 +74,7 @@ class ServiceContainer:
     ingestion: IngestionPipeline
     hybrid_retriever: HybridRetriever
     reranker: RerankerService
+    web_search: WebSearchService
     context_builder: ContextBuilder
     semantic_cache: SemanticCache
     summarizer: SummarizationEngine
@@ -166,6 +168,10 @@ def build_service_container(settings: Settings) -> ServiceContainer:
         llm=fast_llm,
         cache_dir=str(settings.resolved_data_dir / "flashrank_cache"),
     )
+    web_search = WebSearchService(
+        settings=settings,
+        redis_store=redis_store,
+    )
     context_builder = ContextBuilder(db_store)
     semantic_cache = SemanticCache(
         db_store=db_store,
@@ -183,6 +189,7 @@ def build_service_container(settings: Settings) -> ServiceContainer:
         hybrid_retriever=hybrid_retriever,
         reranker=reranker,
         summarizer=summarizer,
+        web_search_service=web_search,
     )
     orchestrator = AgenticRAGOrchestrator(
         settings=settings,
@@ -212,6 +219,7 @@ def build_service_container(settings: Settings) -> ServiceContainer:
         ingestion=ingestion,
         hybrid_retriever=hybrid_retriever,
         reranker=reranker,
+        web_search=web_search,
         context_builder=context_builder,
         semantic_cache=semantic_cache,
         summarizer=summarizer,
