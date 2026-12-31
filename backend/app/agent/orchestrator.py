@@ -125,6 +125,7 @@ class AgenticRAGOrchestrator:
         self,
         request: ChatRequest,
         *,
+        owner_id: str | None = None,
         on_step: StepCallback | None = None,
         on_token: TokenCallback | None = None,
     ) -> ChatResponse:
@@ -155,7 +156,19 @@ class AgenticRAGOrchestrator:
 
         with measure_ms() as total_timer:
             query = request.query.strip()
+            documents = await self._tools.list_documents(owner_id=owner_id)
             config = request.config
+            # Enforce strict multi-tenant document isolation when authenticated:
+            # bind retrieval & semantic cache fingerprint strictly to the user's owned doc IDs.
+            if owner_id is not None:
+                owned_ids = [d.doc_id for d in documents]
+                if config.doc_ids:
+                    owned_set = set(owned_ids)
+                    scoped_ids = [did for did in config.doc_ids if did in owned_set]
+                else:
+                    scoped_ids = owned_ids
+                config = config.model_copy(update={"doc_ids": scoped_ids})
+                request = request.model_copy(update={"config": config})
 
             # -----------------------------------------------------------------
             # STEP 1: Direct Prompt-Injection Guardrail
@@ -264,7 +277,6 @@ class AgenticRAGOrchestrator:
             # -----------------------------------------------------------------
             # STEP 3: Adaptive Query Routing
             # -----------------------------------------------------------------
-            documents = await self._tools.list_documents()
             with measure_ms() as t:
                 decision = await self._router.route(
                     query=query,

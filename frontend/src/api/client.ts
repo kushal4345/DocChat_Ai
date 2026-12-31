@@ -1,37 +1,121 @@
 /**
  * ============================================================================
- * TYPED API & SERVER-SENT EVENTS (SSE) STREAMING CLIENT
+ * AUTHENTICATED API & SSE STREAMING CLIENT (JWT + Automatic Token Refresh)
  * ============================================================================
- * Handles all REST calls plus an incremental Fetch ReadableStream SSE parser
- * for `POST /api/chat/stream`, delivering live `step`, `token`, and `done`
- * events directly into React state without buffering.
  */
 
 import type {
   AgentStep,
+  AuthProvidersResponse,
+  AuthResponse,
   ChatResponse,
   ChunkingStrategy,
-  DocumentChunksResponse,
   DocumentRecord,
-  EvalReport,
   IngestionResult,
   RetrievalConfig,
   SummarizationMode,
   SummarizeResponse,
-  SystemInfo,
-  TelemetrySummary,
+  UserPublic,
 } from '../types/rag';
 
 const API_BASE = import.meta.env.VITE_API_BASE_URL ?? '';
+const ACCESS_KEY = 'docchat_access_token';
+const REFRESH_KEY = 'docchat_refresh_token';
+
+type UnauthorizedListener = () => void;
+let unauthorizedListener: UnauthorizedListener | null = null;
+let inflightRefresh: Promise<string | null> | null = null;
+
+export const tokenStorage = {
+  getAccessToken(): string | null {
+    return window.localStorage.getItem(ACCESS_KEY);
+  },
+  getRefreshToken(): string | null {
+    return window.localStorage.getItem(REFRESH_KEY);
+  },
+  setTokens(accessToken: string, refreshToken: string): void {
+    window.localStorage.setItem(ACCESS_KEY, accessToken);
+    window.localStorage.setItem(REFRESH_KEY, refreshToken);
+  },
+  clear(): void {
+    window.localStorage.removeItem(ACCESS_KEY);
+    window.localStorage.removeItem(REFRESH_KEY);
+  },
+};
+
+export function setUnauthorizedListener(fn: UnauthorizedListener | null): void {
+  unauthorizedListener = fn;
+}
+
+async function tryRefreshAccessToken(): Promise<string | null> {
+  if (inflightRefresh) return inflightRefresh;
+
+  const refreshToken = tokenStorage.getRefreshToken();
+  if (!refreshToken) return null;
+
+  inflightRefresh = (async () => {
+    try {
+      const resp = await fetch(`${API_BASE}/api/auth/refresh`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ refresh_token: refreshToken }),
+      });
+      if (!resp.ok) {
+        tokenStorage.clear();
+        unauthorizedListener?.();
+        return null;
+      }
+      const data = (await resp.json()) as AuthResponse;
+      tokenStorage.setTokens(data.access_token, data.refresh_token);
+      return data.access_token;
+    } catch {
+      return null;
+    } finally {
+      inflightRefresh = null;
+    }
+  })();
+
+  return inflightRefresh;
+}
+
+async function authFetch(input: string, init: RequestInit = {}, retryOn401 = true): Promise<Response> {
+  const headers = new Headers(init.headers);
+  const accessToken = tokenStorage.getAccessToken();
+  if (accessToken && !headers.has('Authorization')) {
+    headers.set('Authorization', `Bearer ${accessToken}`);
+  }
+
+  const resp = await fetch(`${API_BASE}${input}`, { ...init, headers });
+
+  if (resp.status === 401 && retryOn401) {
+    const newToken = await tryRefreshAccessToken();
+    if (newToken) {
+      const retryHeaders = new Headers(init.headers);
+      retryHeaders.set('Authorization', `Bearer ${newToken}`);
+      return fetch(`${API_BASE}${input}`, { ...init, headers: retryHeaders });
+    }
+    tokenStorage.clear();
+    unauthorizedListener?.();
+  }
+
+  return resp;
+}
 
 async function handleJson<T>(resp: Response): Promise<T> {
   if (!resp.ok) {
-    let detail = `HTTP ${resp.status}`;
+    let detail = `Request failed (${resp.status})`;
     try {
       const err = await resp.json();
-      detail = err.detail || JSON.stringify(err);
+      if (typeof err.detail === 'string') {
+        detail = err.detail;
+      } else if (Array.isArray(err.detail) && err.detail[0]?.msg) {
+        detail = String(err.detail[0].msg);
+      } else {
+        detail = JSON.stringify(err);
+      }
     } catch {
-      detail = await resp.text();
+      const txt = await resp.text();
+      if (txt) detail = txt;
     }
     throw new Error(detail);
   }
@@ -39,52 +123,116 @@ async function handleJson<T>(resp: Response): Promise<T> {
 }
 
 export const api = {
-  async getSystemInfo(): Promise<SystemInfo> {
-    return handleJson<SystemInfo>(await fetch(`${API_BASE}/api/system/info`));
+  // -------------------------------------------------------------------------
+  // Authentication
+  // -------------------------------------------------------------------------
+  async getAuthProviders(): Promise<AuthProvidersResponse> {
+    return handleJson<AuthProvidersResponse>(await fetch(`${API_BASE}/api/auth/providers`));
   },
 
+  getGithubAuthUrl(): string {
+    return `${API_BASE}/api/auth/github/start`;
+  },
+
+  async signup(payload: {
+    full_name: string;
+    email: string;
+    password: string;
+  }): Promise<AuthResponse> {
+    return handleJson<AuthResponse>(
+      await fetch(`${API_BASE}/api/auth/signup`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      }),
+    );
+  },
+
+  async login(payload: { email: string; password: string }): Promise<AuthResponse> {
+    return handleJson<AuthResponse>(
+      await fetch(`${API_BASE}/api/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      }),
+    );
+  },
+
+  async logout(): Promise<void> {
+    const refreshToken = tokenStorage.getRefreshToken();
+    try {
+      if (refreshToken) {
+        await fetch(`${API_BASE}/api/auth/logout`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ refresh_token: refreshToken }),
+        });
+      }
+    } finally {
+      tokenStorage.clear();
+    }
+  },
+
+  async getMe(): Promise<UserPublic> {
+    return handleJson<UserPublic>(await authFetch('/api/auth/me'));
+  },
+
+  async updateProfile(payload: {
+    full_name?: string;
+    current_password?: string;
+    new_password?: string;
+  }): Promise<UserPublic> {
+    return handleJson<UserPublic>(
+      await authFetch('/api/auth/me', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      }),
+    );
+  },
+
+  // -------------------------------------------------------------------------
+  // Documents
+  // -------------------------------------------------------------------------
   async listDocuments(): Promise<DocumentRecord[]> {
-    return handleJson<DocumentRecord[]>(await fetch(`${API_BASE}/api/documents`));
+    return handleJson<DocumentRecord[]>(await authFetch('/api/documents'));
   },
 
   async uploadDocument(
     file: File,
-    strategy: ChunkingStrategy,
-    contextualEnrichment: boolean,
+    strategy: ChunkingStrategy = 'parent_child',
+    contextualEnrichment = true,
   ): Promise<IngestionResult> {
     const form = new FormData();
     form.append('file', file);
     form.append('chunking_strategy', strategy);
     form.append('contextual_enrichment', String(contextualEnrichment));
     return handleJson<IngestionResult>(
-      await fetch(`${API_BASE}/api/documents/upload`, {
+      await authFetch('/api/documents/upload', {
         method: 'POST',
         body: form,
       }),
     );
   },
 
-  async loadSampleDocuments(strategy: ChunkingStrategy = 'parent_child'): Promise<IngestionResult[]> {
+  async loadSampleDocuments(): Promise<IngestionResult[]> {
     return handleJson<IngestionResult[]>(
-      await fetch(`${API_BASE}/api/documents/load-samples?chunking_strategy=${strategy}`, {
+      await authFetch('/api/documents/load-samples?chunking_strategy=parent_child', {
         method: 'POST',
       }),
     );
   },
 
-  async inspectChunks(docId: string): Promise<DocumentChunksResponse> {
-    return handleJson<DocumentChunksResponse>(
-      await fetch(`${API_BASE}/api/documents/${docId}/chunks`),
-    );
-  },
-
   async deleteDocument(docId: string): Promise<void> {
-    await handleJson(await fetch(`${API_BASE}/api/documents/${docId}`, { method: 'DELETE' }));
+    await handleJson(await authFetch(`/api/documents/${docId}`, { method: 'DELETE' }));
   },
 
+  // -------------------------------------------------------------------------
+  // Chat & Summaries
+  // -------------------------------------------------------------------------
   async clearChatHistory(sessionId: string): Promise<void> {
     await handleJson(
-      await fetch(`${API_BASE}/api/chat/history/${encodeURIComponent(sessionId)}`, {
+      await authFetch(`/api/chat/history/${encodeURIComponent(sessionId)}`, {
         method: 'DELETE',
       }),
     );
@@ -97,7 +245,7 @@ export const api = {
     max_words: number;
   }): Promise<SummarizeResponse> {
     return handleJson<SummarizeResponse>(
-      await fetch(`${API_BASE}/api/summarize`, {
+      await authFetch('/api/summarize', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(params),
@@ -105,28 +253,6 @@ export const api = {
     );
   },
 
-  async runEvaluation(config: RetrievalConfig): Promise<EvalReport> {
-    return handleJson<EvalReport>(
-      await fetch(`${API_BASE}/api/eval/run`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ config }),
-      }),
-    );
-  },
-
-  async getTelemetry(): Promise<TelemetrySummary> {
-    return handleJson<TelemetrySummary>(await fetch(`${API_BASE}/api/eval/telemetry`));
-  },
-
-  async clearSemanticCache(): Promise<void> {
-    await handleJson(await fetch(`${API_BASE}/api/eval/cache`, { method: 'DELETE' }));
-  },
-
-  /**
-   * Stream Agentic RAG execution live over SSE (`POST /api/chat/stream`).
-   * Parses `event:` and `data:` SSE frames incrementally as chunks arrive.
-   */
   async streamChat(
     params: {
       query: string;
@@ -140,15 +266,22 @@ export const api = {
       onError: (message: string) => void;
     },
   ): Promise<void> {
-    const resp = await fetch(`${API_BASE}/api/chat/stream`, {
+    const resp = await authFetch('/api/chat/stream', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(params),
     });
 
     if (!resp.ok || !resp.body) {
-      const txt = await resp.text();
-      callbacks.onError(txt || `HTTP ${resp.status}`);
+      let msg = `Request failed (${resp.status})`;
+      try {
+        const err = await resp.json();
+        msg = err.detail || msg;
+      } catch {
+        const txt = await resp.text();
+        if (txt) msg = txt;
+      }
+      callbacks.onError(msg);
       return;
     }
 
@@ -179,10 +312,10 @@ export const api = {
         } else if (eventName === 'done') {
           callbacks.onDone(parsed as ChatResponse);
         } else if (eventName === 'error') {
-          callbacks.onError((parsed as { message: string }).message || 'Unknown stream error');
+          callbacks.onError((parsed as { message: string }).message || 'Something went wrong');
         }
       } catch {
-        // Ignore malformed partial frame
+        // Ignore partial SSE JSON
       }
     };
 

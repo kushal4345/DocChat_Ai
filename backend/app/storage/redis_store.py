@@ -83,6 +83,7 @@ class RedisCacheStore:
         self._mem_embeddings: dict[str, tuple[float, list[float]]] = {}
         self._mem_prompt_handles: dict[str, tuple[float, str]] = {}
         self._mem_web_results: dict[str, tuple[float, list[dict[str, Any]]]] = {}
+        self._mem_auth_kv: dict[str, tuple[float, str]] = {}
         self._mem_rate_limits: dict[str, deque[float]] = defaultdict(deque)
         self._mem_stats: dict[str, int] = {
             "semcache_hits": 0,
@@ -527,6 +528,60 @@ class RedisCacheStore:
                 logger.warning("redis_web_cache_set_failed", error=str(exc))
 
         self._mem_web_results[key] = (time.time() + ttl, results)
+
+    # =========================================================================
+    # LAYER 6: AUTHENTICATION STATE (OAuth CSRF State + Refresh Revocation)
+    # =========================================================================
+
+    async def store_oauth_state(self, state: str, ttl_seconds: int = 600) -> None:
+        key = f"docchat:auth:oauth_state:{state}"
+        if self.is_redis_active and self._client is not None:
+            try:
+                await self._client.setex(key, max(60, ttl_seconds), "1")
+                return
+            except Exception as exc:
+                logger.warning("redis_oauth_state_set_failed", error=str(exc))
+        self._mem_auth_kv[key] = (time.time() + max(60, ttl_seconds), "1")
+
+    async def consume_oauth_state(self, state: str) -> bool:
+        key = f"docchat:auth:oauth_state:{state}"
+        if self.is_redis_active and self._client is not None:
+            try:
+                val = await self._client.get(key)
+                if val:
+                    await self._client.delete(key)
+                    return True
+                return False
+            except Exception as exc:
+                logger.warning("redis_oauth_state_consume_failed", error=str(exc))
+        entry = self._mem_auth_kv.pop(key, None)
+        return entry is not None and entry[0] > time.time()
+
+    async def revoke_refresh_token(self, jti: str, ttl_seconds: int) -> None:
+        key = f"docchat:auth:revoked:{jti}"
+        ttl = max(60, ttl_seconds)
+        if self.is_redis_active and self._client is not None:
+            try:
+                await self._client.setex(key, ttl, "1")
+                return
+            except Exception as exc:
+                logger.warning("redis_refresh_revoke_failed", error=str(exc))
+        self._mem_auth_kv[key] = (time.time() + ttl, "1")
+
+    async def is_refresh_token_revoked(self, jti: str) -> bool:
+        key = f"docchat:auth:revoked:{jti}"
+        if self.is_redis_active and self._client is not None:
+            try:
+                return bool(await self._client.exists(key))
+            except Exception as exc:
+                logger.warning("redis_refresh_check_failed", error=str(exc))
+        entry = self._mem_auth_kv.get(key)
+        if entry is None:
+            return False
+        if entry[0] <= time.time():
+            self._mem_auth_kv.pop(key, None)
+            return False
+        return True
 
     # =========================================================================
     # OBSERVABILITY STATS

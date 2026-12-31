@@ -33,6 +33,7 @@ from app.agent.grader import CRAGGrader, SelfRAGVerifier
 from app.agent.orchestrator import AgenticRAGOrchestrator
 from app.agent.router import QueryRouter
 from app.agent.tools import AgentToolbelt
+from app.core.auth import AuthService
 from app.core.config import Settings
 from app.core.prompt_cache import PromptCacheManager
 from app.evaluation.evaluator import RAGEvaluator
@@ -68,6 +69,7 @@ class ServiceContainer:
     embeddings: EmbeddingProvider
     db_store: RelationalStore
     redis_store: RedisCacheStore
+    auth: AuthService
     prompt_cache: PromptCacheManager
     vector_store: QdrantVectorStore
     bm25_store: BM25Store
@@ -126,6 +128,11 @@ def build_service_container(settings: Settings) -> ServiceContainer:
         redis_url=settings.redis_url,
         cache_ttl_seconds=settings.redis_cache_ttl_seconds,
         embedding_ttl_seconds=settings.redis_embedding_cache_ttl_seconds,
+    )
+    auth = AuthService(
+        settings=settings,
+        db_store=db_store,
+        redis_store=redis_store,
     )
 
     # Wrap raw embedding provider with transparent Redis L2 Embedding Cache!
@@ -213,6 +220,7 @@ def build_service_container(settings: Settings) -> ServiceContainer:
         embeddings=embeddings,
         db_store=db_store,
         redis_store=redis_store,
+        auth=auth,
         prompt_cache=prompt_cache,
         vector_store=vector_store,
         bm25_store=bm25_store,

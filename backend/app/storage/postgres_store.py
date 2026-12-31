@@ -36,6 +36,7 @@ from app.models.schemas import (
     ConversationMessage,
     DocumentRecord,
     ParentChunk,
+    UserRecord,
 )
 from app.storage.relational_base import RelationalStore
 
@@ -51,6 +52,19 @@ INSERT INTO docchat_system_state (key, value)
 VALUES ('corpus_version', '1')
 ON CONFLICT (key) DO NOTHING;
 
+CREATE TABLE IF NOT EXISTS docchat_users (
+    user_id TEXT PRIMARY KEY,
+    email TEXT UNIQUE NOT NULL,
+    full_name TEXT NOT NULL,
+    password_hash TEXT,
+    auth_provider TEXT NOT NULL DEFAULT 'email',
+    github_id TEXT UNIQUE,
+    avatar_url TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_docchat_users_email ON docchat_users (LOWER(email));
+
 CREATE TABLE IF NOT EXISTS docchat_documents (
     doc_id TEXT PRIMARY KEY,
     filename TEXT NOT NULL,
@@ -63,6 +77,7 @@ CREATE TABLE IF NOT EXISTS docchat_documents (
     total_tokens INTEGER NOT NULL,
     chunking_strategy TEXT NOT NULL,
     contextual_enrichment BOOLEAN NOT NULL DEFAULT TRUE,
+    owner_id TEXT,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 CREATE INDEX IF NOT EXISTS idx_docchat_docs_hash ON docchat_documents (content_hash);
@@ -165,10 +180,18 @@ class PostgresStore(RelationalStore):
         )
         async with self._pool.acquire() as conn:
             await conn.execute(_SCHEMA_SQL)
-            # Safe idempotent migration if upgrading an older traces table
+            # Safe idempotent migrations if upgrading older Neon tables
             await conn.execute(
                 "ALTER TABLE docchat_query_traces "
                 "ADD COLUMN IF NOT EXISTS cached_tokens INTEGER NOT NULL DEFAULT 0;"
+            )
+            await conn.execute(
+                "ALTER TABLE docchat_documents "
+                "ADD COLUMN IF NOT EXISTS owner_id TEXT;"
+            )
+            await conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_docchat_docs_owner "
+                "ON docchat_documents (owner_id, created_at DESC);"
             )
         logger.info("neon_postgres_initialized", min_pool=self._min_size, max_pool=self._max_size)
 
@@ -202,12 +225,21 @@ class PostgresStore(RelationalStore):
     # -------------------------------------------------------------------------
     # Documents & Parent/Child Chunks
     # -------------------------------------------------------------------------
-    async def find_document_by_hash(self, content_hash: str) -> DocumentRecord | None:
+    async def find_document_by_hash(
+        self, content_hash: str, *, owner_id: str | None = None
+    ) -> DocumentRecord | None:
         async with self.pool.acquire() as conn:
-            row = await conn.fetchrow(
-                "SELECT * FROM docchat_documents WHERE content_hash = $1 LIMIT 1",
-                content_hash,
-            )
+            if owner_id is not None:
+                row = await conn.fetchrow(
+                    "SELECT * FROM docchat_documents WHERE content_hash = $1 AND owner_id = $2 LIMIT 1",
+                    content_hash,
+                    owner_id,
+                )
+            else:
+                row = await conn.fetchrow(
+                    "SELECT * FROM docchat_documents WHERE content_hash = $1 LIMIT 1",
+                    content_hash,
+                )
             return self._row_to_doc(row) if row else None
 
     async def get_document(self, doc_id: str) -> DocumentRecord | None:
@@ -217,11 +249,19 @@ class PostgresStore(RelationalStore):
             )
             return self._row_to_doc(row) if row else None
 
-    async def list_documents(self) -> list[DocumentRecord]:
+    async def list_documents(
+        self, *, owner_id: str | None = None
+    ) -> list[DocumentRecord]:
         async with self.pool.acquire() as conn:
-            rows = await conn.fetch(
-                "SELECT * FROM docchat_documents ORDER BY created_at DESC"
-            )
+            if owner_id is not None:
+                rows = await conn.fetch(
+                    "SELECT * FROM docchat_documents WHERE owner_id = $1 ORDER BY created_at DESC",
+                    owner_id,
+                )
+            else:
+                rows = await conn.fetch(
+                    "SELECT * FROM docchat_documents ORDER BY created_at DESC"
+                )
             return [self._row_to_doc(r) for r in rows]
 
     async def save_document_and_chunks(
@@ -237,8 +277,8 @@ class PostgresStore(RelationalStore):
                 INSERT INTO docchat_documents (
                     doc_id, filename, file_type, content_hash, file_size_bytes,
                     page_count, parent_chunk_count, child_chunk_count, total_tokens,
-                    chunking_strategy, contextual_enrichment
-                ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+                    chunking_strategy, contextual_enrichment, owner_id
+                ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
                 """,
                 document.doc_id,
                 document.filename,
@@ -251,6 +291,7 @@ class PostgresStore(RelationalStore):
                 document.total_tokens,
                 document.chunking_strategy.value,
                 document.contextual_enrichment,
+                document.owner_id,
             )
 
             await conn.executemany(
@@ -557,5 +598,93 @@ class PostgresStore(RelationalStore):
             total_tokens=int(row["total_tokens"]),
             chunking_strategy=ChunkingStrategy(row["chunking_strategy"]),
             contextual_enrichment=bool(row["contextual_enrichment"]),
+            owner_id=row.get("owner_id"),
             created_at=row["created_at"].isoformat(),
         )
+
+    # -------------------------------------------------------------------------
+    # User Authentication Persistence (Neon PostgreSQL)
+    # -------------------------------------------------------------------------
+    @staticmethod
+    def _row_to_user(row: asyncpg.Record) -> UserRecord:
+        provider = row["auth_provider"] if row["auth_provider"] in ("email", "github") else "email"
+        return UserRecord(
+            user_id=row["user_id"],
+            email=row["email"],
+            full_name=row["full_name"],
+            password_hash=row["password_hash"],
+            auth_provider=provider,
+            github_id=row["github_id"],
+            avatar_url=row["avatar_url"],
+            created_at=row["created_at"].isoformat(),
+        )
+
+    async def create_user(self, user: UserRecord) -> UserRecord:
+        async with self.pool.acquire() as conn:
+            row = await conn.fetchrow(
+                """
+                INSERT INTO docchat_users (
+                    user_id, email, full_name, password_hash,
+                    auth_provider, github_id, avatar_url
+                ) VALUES ($1, $2, $3, $4, $5, $6, $7)
+                RETURNING *
+                """,
+                user.user_id,
+                user.email.strip().lower(),
+                user.full_name.strip(),
+                user.password_hash,
+                user.auth_provider,
+                user.github_id,
+                user.avatar_url,
+            )
+            return self._row_to_user(row)
+
+    async def get_user_by_email(self, email: str) -> UserRecord | None:
+        async with self.pool.acquire() as conn:
+            row = await conn.fetchrow(
+                "SELECT * FROM docchat_users WHERE LOWER(email) = LOWER($1) LIMIT 1",
+                email.strip(),
+            )
+            return self._row_to_user(row) if row else None
+
+    async def get_user_by_id(self, user_id: str) -> UserRecord | None:
+        async with self.pool.acquire() as conn:
+            row = await conn.fetchrow(
+                "SELECT * FROM docchat_users WHERE user_id = $1 LIMIT 1",
+                user_id,
+            )
+            return self._row_to_user(row) if row else None
+
+    async def get_user_by_github_id(self, github_id: str) -> UserRecord | None:
+        async with self.pool.acquire() as conn:
+            row = await conn.fetchrow(
+                "SELECT * FROM docchat_users WHERE github_id = $1 LIMIT 1",
+                github_id,
+            )
+            return self._row_to_user(row) if row else None
+
+    async def update_user_profile(
+        self,
+        user_id: str,
+        *,
+        full_name: str | None = None,
+        password_hash: str | None = None,
+        avatar_url: str | None = None,
+    ) -> UserRecord | None:
+        async with self.pool.acquire() as conn:
+            row = await conn.fetchrow(
+                """
+                UPDATE docchat_users
+                SET full_name = COALESCE($2, full_name),
+                    password_hash = COALESCE($3, password_hash),
+                    avatar_url = COALESCE($4, avatar_url),
+                    updated_at = NOW()
+                WHERE user_id = $1
+                RETURNING *
+                """,
+                user_id,
+                full_name.strip() if full_name is not None else None,
+                password_hash,
+                avatar_url,
+            )
+            return self._row_to_user(row) if row else None

@@ -61,7 +61,8 @@ Every major concept in modern production RAG is implemented cleanly in its own f
 | **Summarization** | Long-Document Map-Reduce (Parallel Hierarchical), Iterative Refine, Query-Focused | `backend/app/summarization/engine.py` |
 | **Guardrails** | Direct & Indirect Prompt-Injection Defense, File Security, Distributed Redis Rate Limiter | `backend/app/guardrails/security.py`, `backend/app/main.py` |
 | **Evaluation** | RAGAS-Style Suite (`Recall@K`, `MRR`, `NDCG@K`, `Faithfulness`, `Relevance`, `Citation Accuracy`) | `backend/app/evaluation/evaluator.py` |
-| **Frontend UI** | Real-Time SSE Streaming Chat, Clickable Citations, Prompt/Redis Cache Badges, RAG Lab, Summarizer, Eval Dashboard | `frontend/src/` |
+| **Auth & Isolation** | Multi-User Authentication (`scrypt` + JWT Access/Refresh Rotation + GitHub OAuth 2.0) + Redis Revocation & Per-User Document/Chat Scoping | `backend/app/core/auth.py`, `backend/app/api/routes_auth.py` |
+| **Frontend UI** | Multi-Page React SPA (`/login`, `/signup`, `/chat`, `/documents`, `/summarize`, `/settings`) with Light/Dark/System Executive Slate & Deep Teal Theme, Streaming Chat & Clean Citation Sources | `frontend/src/` |
 
 ---
 
@@ -91,11 +92,11 @@ npm run dev
 ```
 
 ### 4. Try It Immediately
-1. Open **http://localhost:5173**
-2. Click **Samples** in the left sidebar to ingest the two built-in technical handbooks (`production_rag_handbook.md` and `long_document_summarization_guide.md`) into **Neon PostgreSQL**, **Qdrant**, and **BM25**.
-3. Ask a question in **Agentic Chat**, click **RAG Lab** to tune Hybrid/Dense/BM25, Reranker, HyDE, CRAG, or Self-RAG, and inspect live **Prompt Cache**, **Redis L1 Semantic Cache**, and **L2 Embedding Cache** badges!
-4. Open **Long-Doc Summarizer** to test Map-Reduce, Iterative Refine, and Query-Focused summarization.
-5. Open **RAGAS Eval & Telemetry** and click **Run RAGAS Benchmark**!
+1. Open **http://localhost:5173** — you will be directed to `/login` (or `/signup`).
+2. Create an account with Email & Password (or sign in via **GitHub OAuth** when configured).
+3. Go to **Documents** (`/documents`) to upload PDFs/DOCX/Markdown/TXT files or load sample documents into your isolated workspace.
+4. Ask questions in **Chat** (`/chat`) with inline `[1]` clickable citations and optional live **Web Search**.
+5. Generate Executive Briefs, Detailed Walkthroughs, or Topic Summaries in **Summaries** (`/summarize`), and toggle **Light / Dark / System** mode or manage your profile in **Settings** (`/settings`).
 
 ---
 

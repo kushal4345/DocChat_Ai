@@ -19,7 +19,8 @@ from typing import Any
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 
 from app.api.deps import ServiceContainer, get_container
-from app.models.schemas import ChunkingStrategy, DocumentRecord, IngestionResult
+from app.core.auth import get_current_user_or_none
+from app.models.schemas import ChunkingStrategy, DocumentRecord, IngestionResult, UserRecord
 
 router = APIRouter(prefix="/api/documents", tags=["Documents"])
 
@@ -40,9 +41,11 @@ def _find_sample_docs_dir() -> Path | None:
 @router.get("", response_model=list[DocumentRecord])
 async def list_documents(
     container: ServiceContainer = Depends(get_container),  # noqa: B008
+    current_user: UserRecord | None = Depends(get_current_user_or_none),  # noqa: B008
 ) -> list[DocumentRecord]:
-    """List all indexed documents ordered newest-first from Neon PostgreSQL."""
-    return await container.db_store.list_documents()
+    """List indexed documents for the authenticated user ordered newest-first."""
+    owner_id = current_user.user_id if current_user else None
+    return await container.db_store.list_documents(owner_id=owner_id)
 
 
 @router.post("/upload", response_model=IngestionResult)
@@ -52,9 +55,11 @@ async def upload_document(
     contextual_enrichment: bool = Form(True),  # noqa: B008
     force_reindex: bool = Form(False),  # noqa: B008
     container: ServiceContainer = Depends(get_container),  # noqa: B008
+    current_user: UserRecord | None = Depends(get_current_user_or_none),  # noqa: B008
 ) -> IngestionResult:
     """Upload, parse, chunk, embed, and index a document into Qdrant + BM25 + Neon Postgres."""
     file_bytes = await file.read()
+    owner_id = current_user.user_id if current_user else None
     try:
         return await container.ingestion.ingest_bytes(
             filename=file.filename or "uploaded.txt",
@@ -62,6 +67,7 @@ async def upload_document(
             chunking_strategy=chunking_strategy,
             contextual_enrichment=contextual_enrichment,
             force_reindex=force_reindex,
+            owner_id=owner_id,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -71,8 +77,9 @@ async def upload_document(
 async def load_sample_documents(
     chunking_strategy: ChunkingStrategy = ChunkingStrategy.PARENT_CHILD,
     container: ServiceContainer = Depends(get_container),  # noqa: B008
+    current_user: UserRecord | None = Depends(get_current_user_or_none),  # noqa: B008
 ) -> list[IngestionResult]:
-    """One-click ingest of the built-in RAG & Summarization handbook sample docs."""
+    """One-click ingest of the built-in sample documents into the user's library."""
     sample_dir = _find_sample_docs_dir()
     if sample_dir is None:
         raise HTTPException(
@@ -85,10 +92,11 @@ async def load_sample_documents(
     if not files:
         raise HTTPException(status_code=404, detail="No sample documents found.")
 
+    owner_id = current_user.user_id if current_user else None
     results: list[IngestionResult] = []
     for fpath in files:
         res = await container.ingestion.ingest_file_path(
-            fpath, chunking_strategy=chunking_strategy
+            fpath, chunking_strategy=chunking_strategy, owner_id=owner_id
         )
         results.append(res)
     return results
@@ -99,13 +107,11 @@ async def inspect_document_chunks(
     doc_id: str,
     limit: int = 50,
     container: ServiceContainer = Depends(get_container),  # noqa: B008
+    current_user: UserRecord | None = Depends(get_current_user_or_none),  # noqa: B008
 ) -> dict[str, Any]:
-    """
-    Inspect Parent and Child chunks for a document — super helpful for learning
-    how Parent-Child splitting and Contextual Retrieval prefixes look on real text!
-    """
+    """Inspect Parent and Child chunks for a document owned by the caller."""
     doc = await container.db_store.get_document(doc_id)
-    if doc is None:
+    if doc is None or (current_user is not None and doc.owner_id != current_user.user_id):
         raise HTTPException(status_code=404, detail=f"Document '{doc_id}' not found.")
     parents = await container.db_store.get_document_parent_chunks(doc_id)
     children = await container.db_store.get_document_child_chunks(
@@ -122,8 +128,12 @@ async def inspect_document_chunks(
 async def delete_document(
     doc_id: str,
     container: ServiceContainer = Depends(get_container),  # noqa: B008
+    current_user: UserRecord | None = Depends(get_current_user_or_none),  # noqa: B008
 ) -> dict[str, Any]:
     """Delete a document from Qdrant, BM25, and Neon Postgres (invalidating Redis cache)."""
+    doc = await container.db_store.get_document(doc_id)
+    if doc is None or (current_user is not None and doc.owner_id != current_user.user_id):
+        raise HTTPException(status_code=404, detail=f"Document '{doc_id}' not found.")
     deleted = await container.ingestion.delete_document(doc_id)
     if not deleted:
         raise HTTPException(status_code=404, detail=f"Document '{doc_id}' not found.")

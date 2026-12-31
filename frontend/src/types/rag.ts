@@ -1,10 +1,7 @@
 /**
  * ============================================================================
- * STRICT TYPESCRIPT CONTRACTS MIRRORING BACKEND PYDANTIC SCHEMAS
+ * STRICT TYPESCRIPT CONTRACTS FOR DOCCHAT AI WORKSPACE & AUTHENTICATION
  * ============================================================================
- * Keeping frontend types 1-to-1 with `backend/app/models/schemas.py` ensures
- * full compile-time safety across ingestion, hybrid search, citations,
- * Agentic RAG SSE traces, long-document summarization, and RAGAS evaluation.
  */
 
 export type ChunkingStrategy = 'parent_child' | 'recursive' | 'semantic' | 'fixed';
@@ -19,6 +16,40 @@ export type RouteType =
   | 'compare_docs'
   | 'web_search';
 
+export type AnswerStyle = 'balanced' | 'thorough' | 'concise';
+
+export interface UserPreferences {
+  answerStyle: AnswerStyle;
+  defaultWebSearch: boolean;
+}
+
+export const DEFAULT_USER_PREFERENCES: UserPreferences = {
+  answerStyle: 'balanced',
+  defaultWebSearch: false,
+};
+
+export interface UserPublic {
+  user_id: string;
+  email: string;
+  full_name: string;
+  auth_provider: 'email' | 'github';
+  avatar_url: string | null;
+  created_at: string;
+}
+
+export interface AuthResponse {
+  access_token: string;
+  refresh_token: string;
+  token_type: string;
+  expires_in: number;
+  user: UserPublic;
+}
+
+export interface AuthProvidersResponse {
+  email: boolean;
+  github: boolean;
+}
+
 export interface DocumentRecord {
   doc_id: string;
   filename: string;
@@ -31,6 +62,7 @@ export interface DocumentRecord {
   total_tokens: number;
   chunking_strategy: ChunkingStrategy;
   contextual_enrichment: boolean;
+  owner_id?: string | null;
   created_at: string;
 }
 
@@ -39,36 +71,6 @@ export interface IngestionResult {
   deduplicated: boolean;
   warnings: string[];
   duration_ms: number;
-}
-
-export interface ParentChunk {
-  parent_id: string;
-  doc_id: string;
-  document_name: string;
-  chunk_index: number;
-  page_number: number;
-  section_title: string;
-  text: string;
-  token_count: number;
-}
-
-export interface ChildChunk {
-  chunk_id: string;
-  parent_id: string;
-  doc_id: string;
-  document_name: string;
-  chunk_index: number;
-  page_number: number;
-  section_title: string;
-  text: string;
-  enriched_text: string;
-  token_count: number;
-}
-
-export interface DocumentChunksResponse {
-  document: DocumentRecord;
-  parent_chunks: ParentChunk[];
-  child_chunks: ChildChunk[];
 }
 
 export interface RetrievalConfig {
@@ -118,6 +120,42 @@ export const DEFAULT_RETRIEVAL_CONFIG: RetrievalConfig = {
   max_agent_iterations: 3,
   doc_ids: null,
 };
+
+/**
+ * Translate human-friendly user preferences into an optimal production RAG
+ * configuration without exposing internal ML hyperparameters in the UI.
+ */
+export function buildRetrievalConfig(
+  prefs: UserPreferences,
+  options: { enableWebSearch: boolean; docIds: string[] },
+): RetrievalConfig {
+  const base: RetrievalConfig = {
+    ...DEFAULT_RETRIEVAL_CONFIG,
+    enable_web_search: options.enableWebSearch,
+    doc_ids: options.docIds.length > 0 ? options.docIds : null,
+  };
+
+  if (prefs.answerStyle === 'thorough') {
+    return {
+      ...base,
+      rerank_top_k: 7,
+      enable_multi_query: true,
+      enable_crag: true,
+      enable_self_rag: true,
+    };
+  }
+
+  if (prefs.answerStyle === 'concise') {
+    return {
+      ...base,
+      rerank_top_k: 4,
+      enable_crag: false,
+      enable_self_rag: false,
+    };
+  }
+
+  return base;
+}
 
 export interface Citation {
   index: number;
@@ -179,8 +217,8 @@ export interface ChatTurn {
   role: 'user' | 'assistant';
   content: string;
   isStreaming?: boolean;
+  statusLabel?: string;
   response?: ChatResponse;
-  liveSteps?: AgentStep[];
 }
 
 export interface SectionSummary {
@@ -201,92 +239,4 @@ export interface SummarizeResponse {
   chunks_processed: number;
   total_tokens_processed: number;
   duration_ms: number;
-}
-
-export interface EvalSampleResult {
-  question: string;
-  generated_answer: string;
-  recall_at_k: number;
-  mrr: number;
-  ndcg_at_k: number;
-  faithfulness: number;
-  answer_relevance: number;
-  context_precision: number;
-  citation_accuracy: number;
-  latency_ms: number;
-}
-
-export interface EvalReport {
-  sample_count: number;
-  avg_recall_at_k: number;
-  avg_mrr: number;
-  avg_ndcg_at_k: number;
-  avg_faithfulness: number;
-  avg_answer_relevance: number;
-  avg_context_precision: number;
-  avg_citation_accuracy: number;
-  avg_latency_ms: number;
-  results: EvalSampleResult[];
-}
-
-export interface TelemetrySummary {
-  total_queries: number;
-  avg_latency_ms: number;
-  cache_hit_rate: number;
-  avg_faithfulness: number;
-  total_tokens: number;
-  total_cached_tokens?: number;
-  semantic_cache: {
-    corpus_version: number;
-    active_entries: number;
-    total_hits: number;
-    backend?: string;
-    embedding_cache_hits?: number;
-    embedding_cache_misses?: number;
-    embedding_cache_hit_rate?: number;
-    prompt_cache_handles_reused?: number;
-    web_search_cache_hits?: number;
-  };
-  recent_traces: Array<{
-    id: number;
-    session_id: string;
-    query: string;
-    route: string;
-    cache_hit: number | boolean;
-    total_latency_ms: number;
-    prompt_tokens: number;
-    completion_tokens: number;
-    cached_tokens?: number;
-    faithfulness_score: number | null;
-    citation_count: number;
-    created_at: string;
-  }>;
-}
-
-export interface SystemInfo {
-  app_name: string;
-  environment: string;
-  llm_provider: string;
-  llm_model: string;
-  fast_llm_provider?: string;
-  fast_llm_model?: string;
-  embedding_provider: string;
-  embedding_dim: number;
-  database_backend?: string;
-  cache_backend?: string;
-  web_search_backend?: string;
-  prompt_caching_enabled?: boolean;
-  vector_store_mode: string;
-  documents_count: number;
-  vector_points_count: number;
-  bm25_chunks_count: number;
-  default_reranker: RerankerBackend;
-  semantic_cache: {
-    corpus_version: number;
-    active_entries: number;
-    total_hits: number;
-    backend?: string;
-    embedding_cache_hits?: number;
-    embedding_cache_hit_rate?: number;
-  };
 }

@@ -167,6 +167,18 @@ class Settings(BaseSettings):
     rate_limit_requests_per_minute: int = Field(default=60, ge=5, le=5000)
 
     # -------------------------------------------------------------------------
+    # 8. Authentication (JWT Access/Refresh + Optional GitHub OAuth)
+    # -------------------------------------------------------------------------
+    require_auth: bool = True
+    jwt_access_secret: str = "dev-docchat-access-secret-change-in-production"
+    jwt_refresh_secret: str = "dev-docchat-refresh-secret-change-in-production"
+    jwt_access_expire_minutes: int = Field(default=60, ge=5, le=1440)
+    jwt_refresh_expire_days: int = Field(default=14, ge=1, le=90)
+    github_client_id: str | None = None
+    github_client_secret: str | None = None
+    github_callback_url: str | None = None
+
+    # -------------------------------------------------------------------------
     # Derived Paths & Helpers
     # -------------------------------------------------------------------------
     @property

@@ -23,6 +23,7 @@ from app.models.schemas import (
     ConversationMessage,
     DocumentRecord,
     ParentChunk,
+    UserRecord,
 )
 
 
@@ -49,13 +50,17 @@ class RelationalStore(ABC):
     async def bump_corpus_version(self) -> int: ...
 
     @abstractmethod
-    async def find_document_by_hash(self, content_hash: str) -> DocumentRecord | None: ...
+    async def find_document_by_hash(
+        self, content_hash: str, *, owner_id: str | None = None
+    ) -> DocumentRecord | None: ...
 
     @abstractmethod
     async def get_document(self, doc_id: str) -> DocumentRecord | None: ...
 
     @abstractmethod
-    async def list_documents(self) -> list[DocumentRecord]: ...
+    async def list_documents(
+        self, *, owner_id: str | None = None
+    ) -> list[DocumentRecord]: ...
 
     @abstractmethod
     async def save_document_and_chunks(
@@ -111,6 +116,29 @@ class RelationalStore(ABC):
     @abstractmethod
     async def get_telemetry_summary(self, limit: int = 30) -> dict[str, Any]: ...
 
+    # User Authentication Persistence
+    @abstractmethod
+    async def create_user(self, user: UserRecord) -> UserRecord: ...
+
+    @abstractmethod
+    async def get_user_by_email(self, email: str) -> UserRecord | None: ...
+
+    @abstractmethod
+    async def get_user_by_id(self, user_id: str) -> UserRecord | None: ...
+
+    @abstractmethod
+    async def get_user_by_github_id(self, github_id: str) -> UserRecord | None: ...
+
+    @abstractmethod
+    async def update_user_profile(
+        self,
+        user_id: str,
+        *,
+        full_name: str | None = None,
+        password_hash: str | None = None,
+        avatar_url: str | None = None,
+    ) -> UserRecord | None: ...
+
 
 class InMemoryRelationalStore(RelationalStore):
     """
@@ -125,6 +153,7 @@ class InMemoryRelationalStore(RelationalStore):
         self._children: dict[str, ChildChunk] = {}
         self._messages: dict[str, list[ConversationMessage]] = {}
         self._traces: list[dict[str, Any]] = []
+        self._users: dict[str, UserRecord] = {}
 
     @property
     def backend_name(self) -> str:
@@ -143,19 +172,27 @@ class InMemoryRelationalStore(RelationalStore):
         self._corpus_version += 1
         return self._corpus_version
 
-    async def find_document_by_hash(self, content_hash: str) -> DocumentRecord | None:
+    async def find_document_by_hash(
+        self, content_hash: str, *, owner_id: str | None = None
+    ) -> DocumentRecord | None:
         for doc in self._documents.values():
-            if doc.content_hash == content_hash:
-                return doc
+            if doc.content_hash != content_hash:
+                continue
+            if owner_id is not None and doc.owner_id != owner_id:
+                continue
+            return doc
         return None
 
     async def get_document(self, doc_id: str) -> DocumentRecord | None:
         return self._documents.get(doc_id)
 
-    async def list_documents(self) -> list[DocumentRecord]:
-        return sorted(
-            self._documents.values(), key=lambda d: d.created_at, reverse=True
-        )
+    async def list_documents(
+        self, *, owner_id: str | None = None
+    ) -> list[DocumentRecord]:
+        docs = self._documents.values()
+        if owner_id is not None:
+            docs = [d for d in docs if d.owner_id == owner_id]
+        return sorted(docs, key=lambda d: d.created_at, reverse=True)
 
     async def save_document_and_chunks(
         self,
@@ -282,3 +319,48 @@ class InMemoryRelationalStore(RelationalStore):
             "total_cached_tokens": total_cached,
             "recent_traces": list(reversed(self._traces[-limit:])),
         }
+
+    # -------------------------------------------------------------------------
+    # User Authentication Persistence (In-Memory Test Store)
+    # -------------------------------------------------------------------------
+    async def create_user(self, user: UserRecord) -> UserRecord:
+        self._users[user.user_id] = user
+        return user
+
+    async def get_user_by_email(self, email: str) -> UserRecord | None:
+        target = email.strip().lower()
+        for u in self._users.values():
+            if u.email.lower() == target:
+                return u
+        return None
+
+    async def get_user_by_id(self, user_id: str) -> UserRecord | None:
+        return self._users.get(user_id)
+
+    async def get_user_by_github_id(self, github_id: str) -> UserRecord | None:
+        for u in self._users.values():
+            if u.github_id == github_id:
+                return u
+        return None
+
+    async def update_user_profile(
+        self,
+        user_id: str,
+        *,
+        full_name: str | None = None,
+        password_hash: str | None = None,
+        avatar_url: str | None = None,
+    ) -> UserRecord | None:
+        user = self._users.get(user_id)
+        if user is None:
+            return None
+        updates: dict[str, Any] = {}
+        if full_name is not None:
+            updates["full_name"] = full_name
+        if password_hash is not None:
+            updates["password_hash"] = password_hash
+        if avatar_url is not None:
+            updates["avatar_url"] = avatar_url
+        updated = user.model_copy(update=updates)
+        self._users[user_id] = updated
+        return updated

@@ -19,8 +19,9 @@ from typing import Any
 from fastapi import APIRouter, Depends
 
 from app.api.deps import ServiceContainer, get_container
+from app.core.auth import get_current_user_or_none
 from app.evaluation.evaluator import DEFAULT_BENCHMARK_SAMPLES
-from app.models.schemas import EvalReport, EvalRequest, EvalSample
+from app.models.schemas import EvalReport, EvalRequest, EvalSample, UserRecord
 
 router = APIRouter(prefix="/api", tags=["Evaluation & Observability"])
 
@@ -35,6 +36,7 @@ async def get_default_eval_samples() -> list[EvalSample]:
 async def run_evaluation(
     request: EvalRequest,
     container: ServiceContainer = Depends(get_container),  # noqa: B008
+    _user: UserRecord | None = Depends(get_current_user_or_none),  # noqa: B008
 ) -> EvalReport:
     """Execute the RAGAS-inspired evaluation suite against the live RAG pipeline."""
     return await container.evaluator.evaluate(
@@ -47,6 +49,7 @@ async def run_evaluation(
 async def get_telemetry(
     limit: int = 30,
     container: ServiceContainer = Depends(get_container),  # noqa: B008
+    _user: UserRecord | None = Depends(get_current_user_or_none),  # noqa: B008
 ) -> dict[str, Any]:
     """Return Neon Postgres query telemetry + Upstash Redis multi-layer cache stats."""
     telemetry = await container.db_store.get_telemetry_summary(limit=limit)
@@ -71,6 +74,7 @@ async def get_telemetry(
 @router.delete("/eval/cache")
 async def clear_semantic_cache(
     container: ServiceContainer = Depends(get_container),  # noqa: B008
+    _user: UserRecord | None = Depends(get_current_user_or_none),  # noqa: B008
 ) -> dict[str, Any]:
     """Flush all L1 Semantic Cache buckets from Upstash Redis."""
     removed = await container.redis_store.clear_semantic_cache()
@@ -80,9 +84,11 @@ async def clear_semantic_cache(
 @router.get("/system/info")
 async def system_info(
     container: ServiceContainer = Depends(get_container),  # noqa: B008
+    current_user: UserRecord | None = Depends(get_current_user_or_none),  # noqa: B008
 ) -> dict[str, Any]:
     """Expose active providers, Neon Postgres, Upstash Redis, and index statistics."""
-    docs = await container.db_store.list_documents()
+    owner_id = current_user.user_id if current_user else None
+    docs = await container.db_store.list_documents(owner_id=owner_id)
     corpus_version = await container.db_store.get_corpus_version()
     redis_stats = await container.redis_store.get_stats()
     return {

@@ -32,6 +32,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from app.api.deps import build_service_container
+from app.api.routes_auth import router as auth_router
 from app.api.routes_chat import router as chat_router
 from app.api.routes_documents import router as documents_router
 from app.api.routes_eval import router as eval_router
@@ -125,6 +126,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return response
 
     # Mount feature routers
+    app.include_router(auth_router)
     app.include_router(documents_router)
     app.include_router(chat_router)
     app.include_router(summarize_router)

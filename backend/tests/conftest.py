@@ -39,6 +39,7 @@ def test_settings(tmp_path: Path) -> Settings:
         enable_semantic_cache=True,
         enable_prompt_caching=True,
         enable_prompt_injection_guard=True,
+        require_auth=False,
     )
 
 

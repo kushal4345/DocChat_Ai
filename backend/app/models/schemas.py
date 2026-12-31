@@ -146,6 +146,7 @@ class DocumentRecord(BaseModel):
     total_tokens: int
     chunking_strategy: ChunkingStrategy
     contextual_enrichment: bool = True
+    owner_id: str | None = None
     created_at: str = Field(
         default_factory=lambda: datetime.now(UTC).isoformat()
     )
@@ -399,3 +400,80 @@ class EvalReport(BaseModel):
     avg_citation_accuracy: float
     avg_latency_ms: float
     results: list[EvalSampleResult]
+
+
+# =============================================================================
+# 6. Authentication & User Account Schemas
+# =============================================================================
+
+
+class UserRecord(BaseModel):
+    """Internal user record stored in Neon PostgreSQL (never returned directly)."""
+
+    user_id: str
+    email: str
+    full_name: str
+    password_hash: str | None = None
+    auth_provider: Literal["email", "github"] = "email"
+    github_id: str | None = None
+    avatar_url: str | None = None
+    created_at: str = Field(
+        default_factory=lambda: datetime.now(UTC).isoformat()
+    )
+
+
+class UserPublic(BaseModel):
+    """Safe user profile returned to the frontend (zero secret fields)."""
+
+    user_id: str
+    email: str
+    full_name: str
+    auth_provider: Literal["email", "github"] = "email"
+    avatar_url: str | None = None
+    created_at: str
+
+
+class SignupRequest(BaseModel):
+    """Account registration payload."""
+
+    full_name: str = Field(..., min_length=2, max_length=100)
+    email: str = Field(..., min_length=5, max_length=254)
+    password: str = Field(..., min_length=8, max_length=128)
+
+
+class LoginRequest(BaseModel):
+    """Email/password sign-in payload."""
+
+    email: str = Field(..., min_length=5, max_length=254)
+    password: str = Field(..., min_length=1, max_length=128)
+
+
+class RefreshTokenRequest(BaseModel):
+    """Refresh JWT token payload."""
+
+    refresh_token: str = Field(..., min_length=10)
+
+
+class UpdateProfileRequest(BaseModel):
+    """Profile & password update payload for `/api/auth/me`."""
+
+    full_name: str | None = Field(default=None, min_length=2, max_length=100)
+    current_password: str | None = Field(default=None, min_length=1, max_length=128)
+    new_password: str | None = Field(default=None, min_length=8, max_length=128)
+
+
+class AuthResponse(BaseModel):
+    """Authenticated session payload returned by signup, login, and refresh."""
+
+    access_token: str
+    refresh_token: str
+    token_type: str = "bearer"
+    expires_in: int
+    user: UserPublic
+
+
+class AuthProvidersResponse(BaseModel):
+    """Enabled login methods advertised to the login/signup UI."""
+
+    email: bool = True
+    github: bool = False

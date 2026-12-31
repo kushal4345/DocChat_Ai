@@ -1,98 +1,101 @@
 @import "tailwindcss";
 
 /* ============================================================================
-   DOCCHAT AI — "ARCHIVAL ATELIER" DESIGN SYSTEM
-   Zero generic purple/neon AI gradients.
-   Signature Palette: Warm Alabaster Paper, Carbon Ink, Architectural Vermilion,
-   Botanical Pine, Burnished Ochre, and Deep Ultramarine — plus an alternate
-   warm "Obsidian Press" dark edition toggleable in one click!
+   DOCCHAT AI — EXECUTIVE SLATE & DEEP TEAL DESIGN SYSTEM (LIGHT + DARK MODE)
+   Clean, restrained, enterprise-grade SaaS aesthetic inspired by Swiss
+   typography and modern financial/productivity software.
+   Zero generic purple/neon gradients. Zero visual clutter.
    ============================================================================ */
 
 :root,
-[data-theme="paper"] {
-  --bg-canvas: #F5F0E6;
-  --bg-tray: #ECE5D7;
-  --bg-surface: #FFFDF9;
-  --bg-surface-2: #F9F5EC;
-  --bg-surface-hover: #F2EBDD;
-  --bg-code: #EFE8D9;
+[data-theme="light"] {
+  --bg-canvas: #F8FAFC;
+  --bg-sidebar: #F1F5F9;
+  --bg-surface: #FFFFFF;
+  --bg-surface-2: #F8FAFC;
+  --bg-surface-hover: #F1F5F9;
+  --bg-input: #FFFFFF;
 
-  --border-subtle: #E2D9C7;
-  --border-strong: #CBBFA9;
-  --border-accent: rgba(196, 73, 45, 0.42);
+  --border-subtle: #E2E8F0;
+  --border-strong: #CBD5E1;
+  --border-accent: rgba(15, 118, 110, 0.30);
 
-  --ink-primary: #181410;
-  --ink-secondary: #534A40;
-  --ink-muted: #847A6C;
-  --ink-faint: #ACA293;
+  --ink-primary: #0F172A;
+  --ink-secondary: #475569;
+  --ink-muted: #64748B;
+  --ink-faint: #94A3B8;
 
-  /* Signature Architectural Accents (Zero Purple!) */
-  --accent: #C4492D;          /* Terracotta Vermilion */
-  --accent-hover: #A63920;
-  --accent-soft: rgba(196, 73, 45, 0.11);
-  --accent-ink: #FFFDF9;
+  /* Signature Executive Teal (Light Mode) */
+  --accent: #0F766E;
+  --accent-hover: #0D5D56;
+  --accent-soft: rgba(15, 118, 110, 0.10);
+  --accent-ink: #FFFFFF;
 
-  --pine: #1B5E4A;            /* Botanical Pine — Verification / Neon Postgres */
-  --pine-soft: rgba(27, 94, 74, 0.11);
-  --pine-border: rgba(27, 94, 74, 0.30);
+  /* Secondary Semantic Tones */
+  --info: #1D4ED8;
+  --info-soft: rgba(29, 78, 216, 0.09);
+  --info-border: rgba(29, 78, 216, 0.24);
 
-  --ochre: #A96B14;           /* Burnished Brass — Redis Cache / BM25 */
-  --ochre-soft: rgba(169, 107, 20, 0.12);
-  --ochre-border: rgba(169, 107, 20, 0.32);
+  --success: #059669;
+  --success-soft: rgba(5, 150, 105, 0.10);
+  --success-border: rgba(5, 150, 105, 0.28);
 
-  --marine: #214F73;          /* Deep Ultramarine — Dense Vectors / RRF */
-  --marine-soft: rgba(33, 79, 115, 0.11);
-  --marine-border: rgba(33, 79, 115, 0.30);
+  --warning: #B45309;
+  --warning-soft: rgba(180, 83, 9, 0.10);
+  --warning-border: rgba(180, 83, 9, 0.26);
 
-  --crimson: #B4232C;
-  --crimson-soft: rgba(180, 35, 44, 0.10);
+  --danger: #DC2626;
+  --danger-soft: rgba(220, 38, 38, 0.09);
+  --danger-border: rgba(220, 38, 38, 0.26);
 
-  --shadow-card: 0 1px 2px rgba(24, 20, 16, 0.05), 0 8px 24px -12px rgba(24, 20, 16, 0.10);
-  --shadow-elevated: 0 2px 6px rgba(24, 20, 16, 0.06), 0 20px 44px -18px rgba(24, 20, 16, 0.18);
-  --grain-opacity: 0.032;
+  --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.05);
+  --shadow-card: 0 1px 3px rgba(15, 23, 42, 0.06), 0 8px 24px -12px rgba(15, 23, 42, 0.08);
+  --shadow-elevated: 0 4px 12px rgba(15, 23, 42, 0.08), 0 20px 40px -16px rgba(15, 23, 42, 0.14);
 }
 
-[data-theme="obsidian"] {
-  --bg-canvas: #12100E;
-  --bg-tray: #171411;
-  --bg-surface: #1D1916;
-  --bg-surface-2: #24201B;
-  --bg-surface-hover: #2A251F;
-  --bg-code: #15120F;
+[data-theme="dark"] {
+  --bg-canvas: #090D16;
+  --bg-sidebar: #0D1320;
+  --bg-surface: #121A2A;
+  --bg-surface-2: #172135;
+  --bg-surface-hover: #1D2940;
+  --bg-input: #0F1726;
 
-  --border-subtle: #2E2822;
-  --border-strong: #443B32;
-  --border-accent: rgba(231, 109, 77, 0.48);
+  --border-subtle: #1E293B;
+  --border-strong: #334155;
+  --border-accent: rgba(20, 184, 166, 0.36);
 
-  --ink-primary: #F3ECE0;
-  --ink-secondary: #BFB5A6;
-  --ink-muted: #8B8071;
-  --ink-faint: #5E564B;
+  --ink-primary: #F1F5F9;
+  --ink-secondary: #94A3B8;
+  --ink-muted: #64748B;
+  --ink-faint: #475569;
 
-  /* Warm Burnished Accents on Volcanic Obsidian */
-  --accent: #E76D4D;          /* Warm Terracotta Ember */
-  --accent-hover: #F27F60;
-  --accent-soft: rgba(231, 109, 77, 0.15);
-  --accent-ink: #16110E;
+  /* Signature Luminous Teal (Dark Mode) */
+  --accent: #14B8A6;
+  --accent-hover: #2DD4BF;
+  --accent-soft: rgba(20, 184, 166, 0.14);
+  --accent-ink: #042F2E;
 
-  --pine: #4BB58A;            /* Sage Emerald */
-  --pine-soft: rgba(75, 181, 138, 0.14);
-  --pine-border: rgba(75, 181, 138, 0.32);
+  /* Secondary Semantic Tones */
+  --info: #60A5FA;
+  --info-soft: rgba(96, 165, 250, 0.13);
+  --info-border: rgba(96, 165, 250, 0.28);
 
-  --ochre: #E2A84B;           /* Burnished Gold */
-  --ochre-soft: rgba(226, 168, 75, 0.14);
-  --ochre-border: rgba(226, 168, 75, 0.32);
+  --success: #34D399;
+  --success-soft: rgba(52, 211, 153, 0.13);
+  --success-border: rgba(52, 211, 153, 0.28);
 
-  --marine: #6FA6CF;          /* Steel Cerulean */
-  --marine-soft: rgba(111, 166, 207, 0.14);
-  --marine-border: rgba(111, 166, 207, 0.32);
+  --warning: #FBBF24;
+  --warning-soft: rgba(251, 191, 36, 0.13);
+  --warning-border: rgba(251, 191, 36, 0.28);
 
-  --crimson: #E6646D;
-  --crimson-soft: rgba(230, 100, 109, 0.14);
+  --danger: #F87171;
+  --danger-soft: rgba(248, 113, 113, 0.13);
+  --danger-border: rgba(248, 113, 113, 0.28);
 
-  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.35), 0 10px 26px -12px rgba(0, 0, 0, 0.55);
-  --shadow-elevated: 0 4px 12px rgba(0, 0, 0, 0.45), 0 24px 52px -16px rgba(0, 0, 0, 0.72);
-  --grain-opacity: 0.04;
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35);
+  --shadow-card: 0 1px 3px rgba(0, 0, 0, 0.40), 0 10px 28px -12px rgba(0, 0, 0, 0.55);
+  --shadow-elevated: 0 8px 24px rgba(0, 0, 0, 0.55), 0 24px 52px -16px rgba(0, 0, 0, 0.72);
 }
 
 @layer base {
@@ -100,9 +103,9 @@
   body {
     background-color: var(--bg-canvas);
     color: var(--ink-primary);
-    font-family: "Plus Jakarta Sans", ui-sans-serif, system-ui, -apple-system, sans-serif;
+    font-family: "Inter", ui-sans-serif, system-ui, -apple-system, sans-serif;
     font-feature-settings: "cv02", "cv03", "cv04", "cv11";
-    transition: background-color 220ms ease, color 220ms ease;
+    transition: background-color 180ms ease, color 180ms ease;
   }
 
   ::selection {
@@ -137,10 +140,9 @@
   }
 }
 
-/* Editorial Typography Utilities */
-.font-serif-display {
-  font-family: "Instrument Serif", Georgia, Cambria, "Times New Roman", serif;
-  letter-spacing: -0.015em;
+.font-display {
+  font-family: "Plus Jakarta Sans", "Inter", ui-sans-serif, system-ui, sans-serif;
+  letter-spacing: -0.025em;
 }
 
 .font-mono-tech {
@@ -148,68 +150,32 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* Subtle Architectural Paper Grid + Organic Fine Grain */
-.atelier-canvas {
-  background-color: var(--bg-canvas);
-  background-image:
-    radial-gradient(circle at 12% 0%, var(--accent-soft) 0%, transparent 42%),
-    radial-gradient(circle at 92% 96%, var(--pine-soft) 0%, transparent 38%),
-    linear-gradient(to right, rgba(132, 122, 108, 0.055) 1px, transparent 1px),
-    linear-gradient(to bottom, rgba(132, 122, 108, 0.055) 1px, transparent 1px);
-  background-size: 100% 100%, 100% 100%, 36px 36px, 36px 36px;
-}
-
-/* Tactile Paper Sheet Elevation */
-.paper-card {
+.surface-card {
   background-color: var(--bg-surface);
   border: 1px solid var(--border-subtle);
   box-shadow: var(--shadow-card);
 }
 
-.paper-elevated {
+.surface-elevated {
   background-color: var(--bg-surface);
   border: 1px solid var(--border-subtle);
   box-shadow: var(--shadow-elevated);
 }
 
-/* Precision Range Sliders (Braun / Studio Console Style) */
-input[type="range"].studio-slider {
-  -webkit-appearance: none;
-  appearance: none;
-  height: 4px;
-  border-radius: 9999px;
-  background: var(--border-strong);
-  outline: none;
-  cursor: pointer;
-}
-input[type="range"].studio-slider::-webkit-slider-thumb {
-  -webkit-appearance: none;
-  appearance: none;
-  width: 15px;
-  height: 15px;
-  border-radius: 9999px;
-  background: var(--accent);
-  border: 2px solid var(--bg-surface);
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.3);
-  transition: transform 120ms ease;
-}
-input[type="range"].studio-slider::-webkit-slider-thumb:hover {
-  transform: scale(1.15);
-}
-input[type="range"].studio-slider::-moz-range-thumb {
-  width: 15px;
-  height: 15px;
-  border-radius: 9999px;
-  background: var(--accent);
-  border: 2px solid var(--bg-surface);
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.3);
+.auth-hero-bg {
+  background-color: #0B1320;
+  background-image:
+    radial-gradient(circle at 20% 15%, rgba(20, 184, 166, 0.22) 0%, transparent 48%),
+    radial-gradient(circle at 85% 85%, rgba(56, 189, 248, 0.14) 0%, transparent 45%),
+    linear-gradient(to right, rgba(148, 163, 184, 0.06) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(148, 163, 184, 0.06) 1px, transparent 1px);
+  background-size: 100% 100%, 100% 100%, 40px 40px, 40px 40px;
 }
 
-/* Subtle Entrance & Pulse Animations */
-@keyframes riseIn {
+@keyframes fadeSlideUp {
   from {
     opacity: 0;
-    transform: translateY(8px);
+    transform: translateY(6px);
   }
   to {
     opacity: 1;
@@ -217,21 +183,19 @@ input[type="range"].studio-slider::-moz-range-thumb {
   }
 }
 
-.animate-rise {
-  animation: riseIn 260ms cubic-bezier(0.22, 1, 0.36, 1) both;
+.animate-fade-up {
+  animation: fadeSlideUp 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
-@keyframes pulseRing {
+@keyframes softPulse {
   0%, 100% {
     opacity: 1;
-    transform: scale(1);
   }
   50% {
-    opacity: 0.45;
-    transform: scale(1.25);
+    opacity: 0.4;
   }
 }
 
-.live-dot {
-  animation: pulseRing 2.2s ease-in-out infinite;
+.animate-soft-pulse {
+  animation: softPulse 1.6s ease-in-out infinite;
 }

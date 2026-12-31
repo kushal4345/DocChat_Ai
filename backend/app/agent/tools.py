@@ -57,9 +57,11 @@ class AgentToolbelt:
         self._summarizer = summarizer
         self._web_search = web_search_service
 
-    async def list_documents(self) -> list[DocumentRecord]:
-        """Tool 1: List all indexed documents with chunk/token metadata."""
-        return await self._db.list_documents()
+    async def list_documents(
+        self, *, owner_id: str | None = None
+    ) -> list[DocumentRecord]:
+        """Tool 1: List indexed documents (scoped to `owner_id` when authenticated)."""
+        return await self._db.list_documents(owner_id=owner_id)
 
     async def hybrid_search_and_rerank(
         self,

@@ -62,6 +62,7 @@ class IngestionPipeline:
         chunking_strategy: ChunkingStrategy | None = None,
         contextual_enrichment: bool | None = None,
         force_reindex: bool = False,
+        owner_id: str | None = None,
     ) -> IngestionResult:
         """Ingest raw file bytes through the full RAG indexing pipeline."""
         with measure_ms() as timer:
@@ -72,9 +73,11 @@ class IngestionPipeline:
                 max_size_mb=self._settings.max_upload_size_mb,
             )
 
-            # Stage 2: SHA-256 Deduplication (idempotent ingestion)
+            # Stage 2: SHA-256 Deduplication (per-user idempotent ingestion)
             content_hash = compute_content_hash(file_bytes)
-            existing = await self._db.find_document_by_hash(content_hash)
+            existing = await self._db.find_document_by_hash(
+                content_hash, owner_id=owner_id
+            )
             if existing is not None and not force_reindex:
                 logger.info(
                     "ingestion_deduplicated",
@@ -151,6 +154,7 @@ class IngestionPipeline:
                 total_tokens=total_tokens,
                 chunking_strategy=strategy,
                 contextual_enrichment=use_context,
+                owner_id=owner_id,
             )
 
             await self._vectors.upsert_chunks(children, vectors)
@@ -179,12 +183,14 @@ class IngestionPipeline:
         self,
         file_path: Path,
         chunking_strategy: ChunkingStrategy | None = None,
+        owner_id: str | None = None,
     ) -> IngestionResult:
         """Convenience helper to ingest a local file (e.g., sample documents)."""
         return await self.ingest_bytes(
             filename=file_path.name,
             file_bytes=file_path.read_bytes(),
             chunking_strategy=chunking_strategy,
+            owner_id=owner_id,
         )
 
     async def delete_document(self, doc_id: str) -> bool:
