@@ -231,7 +231,7 @@ def test_groq_provider_and_tiered_fast_model_routing() -> None:
     )
     groq_llm = create_llm_provider(s_groq)
     assert groq_llm.provider_name == "groq"
-    assert groq_llm.model_name == "llama-3.3-70b-versatile"
+    assert groq_llm.model_name == "openai/gpt-oss-120b"
 
     # Cross-provider tiered routing: Gemini primary + Groq ultra-fast router/CRAG!
     s_hybrid = Settings(

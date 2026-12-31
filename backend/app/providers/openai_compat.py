@@ -19,13 +19,27 @@ cache savings via `usage.prompt_tokens_details.cached_tokens`!
 from __future__ import annotations
 
 import base64
+import re
 from collections.abc import AsyncIterator
 
 import numpy as np
-from openai import AsyncOpenAI
+from openai import AsyncOpenAI, BadRequestError
 
+from app.core.logging import get_logger
 from app.core.tokens import count_tokens
 from app.providers.base import EmbeddingProvider, ImageInput, LLMProvider, LLMResponse
+
+logger = get_logger(__name__)
+_THINK_BLOCK_RE = re.compile(r"<think>.*?</think>\s*", flags=re.DOTALL | re.IGNORECASE)
+
+
+def _is_reasoning_model(model: str) -> bool:
+    low = model.lower()
+    return any(tok in low for tok in ("gpt-oss", "qwen3", "deepseek-r1", "o1", "o3"))
+
+
+def _strip_think_tags(text: str) -> str:
+    return _THINK_BLOCK_RE.sub("", text).strip() if "<think>" in text.lower() else text
 
 
 def _l2_normalize(vec: list[float]) -> list[float]:
@@ -108,17 +122,47 @@ class OpenAICompatLLMProvider(LLMProvider):
             {"role": "user", "content": self._build_user_content(prompt, images)}
         )
 
+        effective_max_tokens = self._default_max_tokens if max_tokens is None else max_tokens
+        reasoning_model = _is_reasoning_model(self._model)
+        if reasoning_model:
+            # Reasoning models (e.g. Groq gpt-oss / qwen3) spend tokens on internal thoughts
+            # before emitting the final answer or JSON object.
+            effective_max_tokens = max(effective_max_tokens, 2048)
+
         kwargs: dict = {
             "model": self._model,
             "messages": messages,
             "temperature": self._default_temperature if temperature is None else temperature,
-            "max_tokens": self._default_max_tokens if max_tokens is None else max_tokens,
+            "max_tokens": effective_max_tokens,
         }
-        if json_mode:
+        # Groq's strict server-side `json_object` validator frequently rejects reasoning
+        # models with HTTP 400 (`json_validate_failed`). For those models we rely on
+        # prompt JSON instructions + `LLMProvider.generate_json`'s defensive extractor,
+        # and for all other models we also retry without `response_format` on HTTP 400.
+        use_json_format = json_mode and not (
+            self._provider_label == "groq" and reasoning_model
+        )
+        if use_json_format:
             kwargs["response_format"] = {"type": "json_object"}
 
-        resp = await self._client.chat.completions.create(**kwargs)
-        content = resp.choices[0].message.content or ""
+        try:
+            resp = await self._client.chat.completions.create(**kwargs)
+        except BadRequestError as exc:
+            err_lower = str(exc).lower()
+            if "response_format" in kwargs and (
+                "json" in err_lower or "response_format" in err_lower
+            ):
+                logger.warning(
+                    "openai_compat_json_mode_retry_without_response_format",
+                    provider=self._provider_label,
+                    model=self._model,
+                )
+                kwargs.pop("response_format", None)
+                resp = await self._client.chat.completions.create(**kwargs)
+            else:
+                raise
+
+        content = _strip_think_tags(resp.choices[0].message.content or "")
         usage = resp.usage
         return LLMResponse(
             content=content,

@@ -38,7 +38,7 @@ from app.providers.openai_compat import (
 
 logger = get_logger(__name__)
 
-_DEFAULT_GROQ_MODEL = "llama-3.3-70b-versatile"
+_DEFAULT_GROQ_MODEL = "openai/gpt-oss-120b"
 _GROQ_MODEL_PREFIXES = ("llama-", "mixtral-", "qwen", "gemma", "deepseek-", "openai/gpt-oss")
 
 
