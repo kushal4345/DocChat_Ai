@@ -9,7 +9,10 @@
     "preview": "vite preview --port 4173"
   },
   "dependencies": {
+    "html-to-image": "^2.3.105",
+    "jspdf": "^4.2.1",
     "lucide-react": "^0.469.0",
+    "mermaid": "^13.0.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
     "react-router-dom": "^7.18.8"

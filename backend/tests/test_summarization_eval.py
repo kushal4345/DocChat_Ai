@@ -32,6 +32,7 @@ def test_ir_metrics_math() -> None:
         SummarizationMode.MAP_REDUCE,
         SummarizationMode.REFINE,
         SummarizationMode.QUERY_FOCUSED,
+        SummarizationMode.STUDY_ROADMAP,
     ],
 )
 async def test_all_summarization_modes(
@@ -52,8 +53,31 @@ async def test_all_summarization_modes(
     assert res.mode == mode
     assert res.executive_summary
     assert len(res.section_summaries) >= 1
-    assert "# Summary:" in res.markdown_report
+    if mode == SummarizationMode.STUDY_ROADMAP:
+        assert "# Study Roadmap:" in res.markdown_report
+        assert res.mermaid_diagram
+        assert "```mermaid" in res.markdown_report
+    else:
+        assert "# Summary:" in res.markdown_report
     assert res.total_tokens_processed > 0
+
+
+@pytest.mark.asyncio
+async def test_query_focused_auto_upgrades_to_study_roadmap(
+    container: ServiceContainer,
+    sample_docs_dir: Path,
+) -> None:
+    ing = await container.ingestion.ingest_file_path(
+        sample_docs_dir / "long_document_summarization_guide.md"
+    )
+    res = await container.summarizer.summarize(
+        doc_id=ing.document.doc_id,
+        mode=SummarizationMode.QUERY_FOCUSED,
+        focus_query="Create a structured roadmap so we can study one topic at a time and skip about the authors",
+    )
+    assert res.mode == SummarizationMode.STUDY_ROADMAP
+    assert res.mermaid_diagram
+    assert len(res.section_summaries) >= 1
 
 
 @pytest.mark.asyncio

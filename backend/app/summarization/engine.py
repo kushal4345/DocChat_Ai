@@ -54,6 +54,82 @@ _MAP_BATCH_MAX_TOKENS = 2200
 _REDUCE_MAX_TOKENS = 4200
 _MAX_CONCURRENCY = 4
 
+_ROADMAP_INTENT_HINTS = (
+    "roadmap",
+    "road map",
+    "study plan",
+    "learning path",
+    "learning plan",
+    "curriculum",
+    "structure plan",
+    "structured plan",
+    "one by one",
+    "one topic at a time",
+    "topic by topic",
+    "chapter by chapter",
+    "how to read",
+    "how to study",
+    "order to learn",
+)
+
+
+def _is_roadmap_intent(focus_query: str | None) -> bool:
+    if not focus_query:
+        return False
+    low = focus_query.lower()
+    return any(hint in low for hint in _ROADMAP_INTENT_HINTS)
+
+
+def _extract_document_skeleton(parent_chunks: list[ParentChunk]) -> str:
+    """
+    Build a whole-book structural skeleton (Table of Contents / early pages +
+    evenly sampled ordered headings across the entire document) so the LLM can
+    design a complete pedagogical Study Roadmap even for 600+ page textbooks!
+    """
+    if not parent_chunks:
+        return ""
+
+    ordered = sorted(parent_chunks, key=lambda c: (c.page_number, c.chunk_index))
+    max_page = max(c.page_number for c in ordered)
+
+    lines: list[str] = [f"Total indexed chunks: {len(ordered)} | Page span: p. 1-{max_page}", ""]
+
+    # 1. Early pages (typically Table of Contents + Part overview + Chapter 1)
+    lines.append("=== OPENING PAGES / TABLE OF CONTENTS EXCERPTS ===")
+    toc_tokens = 0
+    for ch in ordered[:18]:
+        snippet = " ".join(ch.text.split())[:420]
+        entry = f"[p. {ch.page_number} | {ch.section_title}] {snippet}"
+        toks = count_tokens(entry)
+        if toc_tokens + toks > 2200:
+            break
+        lines.append(entry)
+        toc_tokens += toks
+
+    # 2. Evenly spaced structural outline across the entire book
+    lines.append("")
+    lines.append("=== FULL DOCUMENT STRUCTURAL OUTLINE (ORDERED PAGE 1 -> END) ===")
+    seen_titles: set[str] = set()
+    outline_candidates: list[ParentChunk] = []
+    for ch in ordered:
+        key = f"{ch.section_title.strip().lower()}::{ch.page_number // 5}"
+        if key not in seen_titles:
+            seen_titles.add(key)
+            outline_candidates.append(ch)
+
+    max_outline = 55
+    if len(outline_candidates) > max_outline:
+        step = len(outline_candidates) / max_outline
+        sampled = [outline_candidates[int(i * step)] for i in range(max_outline)]
+    else:
+        sampled = outline_candidates
+
+    for ch in sampled:
+        preview = " ".join(ch.text.split())[:180]
+        lines.append(f"- p. {ch.page_number} | {ch.section_title}: {preview}")
+
+    return "\n".join(lines)
+
 
 @dataclass
 class _SummaryBatch:
@@ -313,6 +389,140 @@ class SummarizationEngine:
         unique_takeaways = list(dict.fromkeys(all_points))[:8]
         return rolling_draft, unique_takeaways, section_summaries
 
+    async def _run_study_roadmap(
+        self,
+        parent_chunks: list[ParentChunk],
+        *,
+        document_name: str,
+        focus_query: str | None,
+        max_words: int,
+    ) -> tuple[str, list[str], list[SectionSummary], str | None]:
+        """
+        Synthesize an original, ChatGPT-grade progressive Study Roadmap grounded
+        in the full document/book structure — filtering out front/back matter and
+        generating a visual Mermaid learning-path diagram!
+        """
+        skeleton = _extract_document_skeleton(parent_chunks)
+        goal_line = (
+            f"Learner's Goal / Instructions: {focus_query}\n"
+            if focus_query
+            else "Learner's Goal: Master the core concepts of this document/book progressively, one topic at a time.\n"
+        )
+        prompt = (
+            f"You are an expert technical mentor and curriculum designer creating a structured, "
+            f"progressive Study Roadmap for '{document_name}' (target depth ~{max_words} words).\n"
+            f"{goal_line}\n"
+            "CRITICAL RULES:\n"
+            "1. Use the document outline below as your authoritative reference, but DESIGN an original, "
+            "pedagogically logical learning roadmap in your own clear words (do NOT copy raw chunks or noisy slide titles).\n"
+            "2. EXCLUDE irrelevant front/back matter such as 'About the Authors', 'Copyright', 'Preface', "
+            "'Acknowledgments', 'Colophon', 'Dedication', or 'Index'. Start directly from the first real conceptual topic.\n"
+            "3. Organize the roadmap into 6 to 10 sequential, bite-sized Modules (e.g., 'Module 1: ...', 'Module 2: ...') "
+            "ordered from foundational concepts to advanced applications so the learner can study one topic at a time.\n"
+            "4. For each module, cite the approximate book page range like 'p. 1-42', explain WHY it matters at that stage, "
+            "and list 3-5 concrete concepts + a hands-on mastery check.\n"
+            "5. Generate a clean Mermaid flowchart (`flowchart TD`) visualizing the learning phases and module progression. "
+            "ALWAYS quote node labels containing parentheses/colons/special chars like `M1[\"Module 1: Foundations (p. 1-40)\"]` "
+            "and NEVER use HTML tags inside Mermaid labels.\n\n"
+            f"Document Structure & Excerpts:\n{skeleton}\n\n"
+            "Return STRICT JSON with this exact schema:\n"
+            "{\n"
+            '  "executive_summary": "2-4 sentence overview of the learning journey, prerequisites, and how to study this book effectively",\n'
+            '  "key_takeaways": ["4-7 high-level learning outcomes / milestones the learner will achieve"],\n'
+            '  "mermaid_diagram": "flowchart TD\\n    M1[\\"Module 1: ...\\"] --> M2[\\"Module 2: ...\\"]",\n'
+            '  "modules": [\n'
+            "    {\n"
+            '      "section_title": "Module 1: Clear Concept Title",\n'
+            '      "page_range": "p. 1-40",\n'
+            '      "summary": "Why this topic comes first and what core mental model you will build.",\n'
+            '      "key_points": ["Core concept 1", "Core concept 2", "Milestone: ..."]\n'
+            "    }\n"
+            "  ]\n"
+            "}"
+        )
+
+        fallback_modules = [
+            SectionSummary(
+                section_title=f"Module {idx + 1}: {ch.section_title}",
+                page_range=f"p. {ch.page_number}",
+                summary=ch.text[:240],
+                key_points=[f"Study core concepts from {ch.section_title} (p. {ch.page_number})."],
+            )
+            for idx, ch in enumerate(parent_chunks[:6])
+        ]
+        data, _ = await self._llm.generate_json(
+            prompt,
+            temperature=0.2,
+            max_tokens=2400,
+            fallback={
+                "executive_summary": f"A progressive, topic-by-topic study roadmap for {document_name}.",
+                "key_takeaways": [m.section_title for m in fallback_modules],
+                "mermaid_diagram": None,
+                "modules": [m.model_dump() for m in fallback_modules],
+            },
+        )
+
+        exec_summary = str(data.get("executive_summary") or "").strip() or (
+            f"A structured, topic-by-topic learning roadmap for {document_name}."
+        )
+        takeaways = [
+            str(t).strip()
+            for t in (data.get("key_takeaways") or [])
+            if isinstance(t, str) and t.strip()
+        ][:8]
+
+        raw_mermaid = data.get("mermaid_diagram")
+        mermaid_diagram: str | None = None
+        if isinstance(raw_mermaid, str) and raw_mermaid.strip():
+            cleaned_m = raw_mermaid.strip()
+            if cleaned_m.startswith("```"):
+                cleaned_m = "\n".join(
+                    ln for ln in cleaned_m.splitlines() if not ln.strip().startswith("```")
+                ).strip()
+            if cleaned_m:
+                mermaid_diagram = cleaned_m
+
+        modules: list[SectionSummary] = []
+        for raw_mod in data.get("modules") or []:
+            if not isinstance(raw_mod, dict):
+                continue
+            title = str(raw_mod.get("section_title") or "").strip()
+            if not title:
+                continue
+            page_range = str(raw_mod.get("page_range") or "p. 1").strip()
+            summary = str(raw_mod.get("summary") or "").strip()
+            pts = [
+                str(p).strip()
+                for p in (raw_mod.get("key_points") or [])
+                if isinstance(p, str) and p.strip()
+            ][:6]
+            modules.append(
+                SectionSummary(
+                    section_title=title,
+                    page_range=page_range,
+                    summary=summary,
+                    key_points=pts,
+                )
+            )
+
+        if not modules:
+            modules = fallback_modules
+
+        if not mermaid_diagram and modules:
+            diagram_lines = ["flowchart TD"]
+            for idx, mod in enumerate(modules[:10], start=1):
+                safe_label = (
+                    mod.section_title.replace('"', "'")
+                    .replace("\n", " ")
+                    .strip()[:60]
+                )
+                diagram_lines.append(f'    M{idx}["{safe_label}"]')
+                if idx > 1:
+                    diagram_lines.append(f"    M{idx - 1} --> M{idx}")
+            mermaid_diagram = "\n".join(diagram_lines)
+
+        return exec_summary, takeaways, modules, mermaid_diagram
+
     async def summarize(
         self,
         *,
@@ -331,68 +541,117 @@ class SummarizationEngine:
             if not parent_chunks:
                 raise ValueError(f"Document '{doc_id}' has no indexed chunks.")
 
-            # Query-Focused mode filters chunks using Hybrid Search before summarizing!
-            if mode == SummarizationMode.QUERY_FOCUSED:
-                effective_focus = (focus_query or "key findings, architecture, and conclusions").strip()
-                cfg = RetrievalConfig(
-                    doc_ids=[doc_id],
-                    retrieval_top_k=18,
-                    rerank_top_k=12,
+            # Auto-upgrade to Study Roadmap if explicitly selected OR requested in Topic Summary
+            effective_mode = (
+                SummarizationMode.STUDY_ROADMAP
+                if (
+                    mode == SummarizationMode.STUDY_ROADMAP
+                    or (mode == SummarizationMode.QUERY_FOCUSED and _is_roadmap_intent(focus_query))
                 )
-                hits, _ = await self._retriever.retrieve(
-                    queries=[effective_focus], config=cfg
-                )
-                if hits:
-                    hit_parent_ids = {h.parent_id for h in hits}
-                    filtered = [p for p in parent_chunks if p.parent_id in hit_parent_ids]
-                    if filtered:
-                        parent_chunks = filtered
-                focus_query = effective_focus
+                else mode
+            )
 
-            batches = _group_into_batches(parent_chunks, max_tokens=_MAP_BATCH_MAX_TOKENS)
+            mermaid_diagram: str | None = None
             total_tokens = sum(p.token_count for p in parent_chunks)
+            batches_count = 1
 
-            if mode == SummarizationMode.REFINE:
-                exec_summary, takeaways, section_summaries = await self._run_iterative_refine(
-                    batches,
-                    document_name=doc.filename,
-                    focus_query=focus_query,
-                    max_words=max_words,
-                )
-            else:
-                # MAP_REDUCE (also powers QUERY_FOCUSED after hybrid filtering)
-                sem = asyncio.Semaphore(_MAX_CONCURRENCY)
-                section_summaries = list(
-                    await asyncio.gather(
-                        *(
-                            self._map_single_batch(
-                                b, focus_query=focus_query, semaphore=sem
-                            )
-                            for b in batches
-                        )
+            if effective_mode == SummarizationMode.STUDY_ROADMAP:
+                exec_summary, takeaways, section_summaries, mermaid_diagram = (
+                    await self._run_study_roadmap(
+                        parent_chunks,
+                        document_name=doc.filename,
+                        focus_query=focus_query,
+                        max_words=max_words,
                     )
                 )
-                exec_summary, takeaways = await self._hierarchical_reduce(
-                    section_summaries,
-                    document_name=doc.filename,
-                    focus_query=focus_query,
-                    max_words=max_words,
-                )
+            else:
+                # Query-Focused mode filters chunks using Hybrid Search before summarizing!
+                if effective_mode == SummarizationMode.QUERY_FOCUSED:
+                    effective_focus = (focus_query or "key findings, architecture, and conclusions").strip()
+                    cfg = RetrievalConfig(
+                        doc_ids=[doc_id],
+                        retrieval_top_k=18,
+                        rerank_top_k=12,
+                    )
+                    hits, _ = await self._retriever.retrieve(
+                        queries=[effective_focus], config=cfg
+                    )
+                    if hits:
+                        hit_parent_ids = {h.parent_id for h in hits}
+                        filtered = [p for p in parent_chunks if p.parent_id in hit_parent_ids]
+                        if filtered:
+                            parent_chunks = filtered
+                    focus_query = effective_focus
+
+                batches = _group_into_batches(parent_chunks, max_tokens=_MAP_BATCH_MAX_TOKENS)
+                batches_count = len(batches)
+                total_tokens = sum(p.token_count for p in parent_chunks)
+
+                if effective_mode == SummarizationMode.REFINE:
+                    exec_summary, takeaways, section_summaries = await self._run_iterative_refine(
+                        batches,
+                        document_name=doc.filename,
+                        focus_query=focus_query,
+                        max_words=max_words,
+                    )
+                else:
+                    # MAP_REDUCE (also powers QUERY_FOCUSED after hybrid filtering)
+                    sem = asyncio.Semaphore(_MAX_CONCURRENCY)
+                    section_summaries = list(
+                        await asyncio.gather(
+                            *(
+                                self._map_single_batch(
+                                    b, focus_query=focus_query, semaphore=sem
+                                )
+                                for b in batches
+                            )
+                        )
+                    )
+                    exec_summary, takeaways = await self._hierarchical_reduce(
+                        section_summaries,
+                        document_name=doc.filename,
+                        focus_query=focus_query,
+                        max_words=max_words,
+                    )
 
             # Build clean downloadable Markdown report
+            heading_prefix = (
+                "Study Roadmap" if effective_mode == SummarizationMode.STUDY_ROADMAP else "Summary"
+            )
+            breakdown_heading = (
+                "## Step-by-Step Learning Modules"
+                if effective_mode == SummarizationMode.STUDY_ROADMAP
+                else "## Section-by-Section Breakdown"
+            )
             md_lines = [
-                f"# Summary: {doc.filename}",
-                f"**Mode:** `{mode.value}`"
+                f"# {heading_prefix}: {doc.filename}",
+                f"**Mode:** `{effective_mode.value}`"
                 + (f" | **Focus:** {focus_query}" if focus_query else ""),
                 "",
-                "## Executive Summary",
+                "## Overview" if effective_mode == SummarizationMode.STUDY_ROADMAP else "## Executive Summary",
                 exec_summary,
                 "",
-                "## Key Takeaways",
-                *[f"- {t}" for t in takeaways],
-                "",
-                "## Section-by-Section Breakdown",
             ]
+            if mermaid_diagram:
+                md_lines.extend(
+                    [
+                        "## Visual Learning Path",
+                        "```mermaid",
+                        mermaid_diagram,
+                        "```",
+                        "",
+                    ]
+                )
+            md_lines.extend(
+                [
+                    "## Learning Outcomes"
+                    if effective_mode == SummarizationMode.STUDY_ROADMAP
+                    else "## Key Takeaways",
+                    *[f"- {t}" for t in takeaways],
+                    "",
+                    breakdown_heading,
+                ]
+            )
             for sec in section_summaries:
                 md_lines.append(f"### {sec.section_title} ({sec.page_range})")
                 md_lines.append(sec.summary)
@@ -405,8 +664,8 @@ class SummarizationEngine:
         logger.info(
             "summarization_completed",
             doc_id=doc_id,
-            mode=mode.value,
-            batches=len(batches),
+            mode=effective_mode.value,
+            batches=batches_count,
             tokens=total_tokens,
             duration_ms=timer.duration_ms,
         )
@@ -414,10 +673,11 @@ class SummarizationEngine:
         return SummarizeResponse(
             doc_id=doc.doc_id,
             document_name=doc.filename,
-            mode=mode,
+            mode=effective_mode,
             executive_summary=exec_summary,
             key_takeaways=takeaways,
             section_summaries=section_summaries,
+            mermaid_diagram=mermaid_diagram,
             markdown_report=markdown_report,
             chunks_processed=len(parent_chunks),
             total_tokens_processed=total_tokens,

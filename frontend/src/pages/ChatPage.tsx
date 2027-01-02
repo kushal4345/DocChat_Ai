@@ -6,15 +6,15 @@ import {
   type ClipboardEvent,
   type DragEvent,
   type MouseEvent as ReactMouseEvent,
-  type ReactNode,
 } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import {
   ArrowUp,
   BookOpen,
   Check,
   ChevronDown,
   Copy,
+  FileDown,
   FileText,
   FolderUp,
   GitBranch,
@@ -30,11 +30,13 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '../api/client';
+import { RichMarkdown } from '../components/RichMarkdown';
 import { SourcesPanel } from '../components/SourcesPanel';
 import { useAuth } from '../context/AuthContext';
 import { useWorkspace } from '../context/WorkspaceContext';
-import type { ChatImagePreview, Citation } from '../types/rag';
+import type { ChatImagePreview } from '../types/rag';
 import { WavVoiceRecorder } from '../utils/audioRecorder';
+import { exportElementToPdf } from '../utils/pdfExport';
 
 const MAX_ATTACHED_IMAGES = 4;
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
@@ -56,10 +58,10 @@ function readFileAsDataUrl(file: File): Promise<string> {
 }
 
 const STARTER_PROMPTS = [
-  'Summarize the key insights across my uploaded documents.',
-  'What are the main recommendations or action items mentioned?',
-  'Compare the core concepts discussed in these files.',
-  'Extract the most important metrics, dates, and definitions.',
+  'Create a structured step-by-step study roadmap with a visual diagram for my uploaded book.',
+  'Explain the core architecture or workflow in my documents with a Mermaid diagram.',
+  'Compare the key concepts across my uploaded files in a structured table.',
+  'Teach me the first core topic from my document step-by-step with examples.',
 ];
 
 function getGreeting(): string {
@@ -69,253 +71,9 @@ function getGreeting(): string {
   return 'Good evening';
 }
 
-function renderInline(
-  line: string,
-  citations: Citation[],
-  onClickCitation: (index: number) => void,
-): ReactNode[] {
-  const tokenRegex = /(\[\d+\]|\*\*[^*]+\*\*|`[^`]+`)/g;
-  const parts = line.split(tokenRegex);
-
-  return parts.map((part, idx) => {
-    const match = /^\[(\d+)\]$/.exec(part);
-    if (match) {
-      const num = Number(match[1]);
-      const cite = citations.find((c) => c.index === num);
-      if (cite) {
-        const isWeb = cite.source_type === 'web';
-        const isMcp = cite.source_type === 'mcp';
-        return (
-          <button
-            key={idx}
-            type="button"
-            onClick={() => onClickCitation(num)}
-            title={
-              isWeb || isMcp
-                ? `${cite.document_name} — ${cite.section_title}`
-                : `${cite.document_name} — Page ${cite.page_number}`
-            }
-            className="inline-flex items-center justify-center mx-0.5 px-1.5 py-[1px] rounded font-mono-tech text-[11px] font-semibold align-baseline transition-opacity hover:opacity-80 cursor-pointer"
-            style={
-              isWeb
-                ? {
-                    backgroundColor: 'var(--info-soft)',
-                    color: 'var(--info)',
-                    border: '1px solid var(--info-border)',
-                  }
-                : {
-                    backgroundColor: 'var(--accent-soft)',
-                    color: 'var(--accent)',
-                    border: '1px solid var(--border-accent)',
-                  }
-            }
-          >
-            [{num}]
-          </button>
-        );
-      }
-    }
-
-    if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
-      return (
-        <strong key={idx} className="font-semibold" style={{ color: 'var(--ink-primary)' }}>
-          {part.slice(2, -2)}
-        </strong>
-      );
-    }
-
-    if (part.startsWith('`') && part.endsWith('`') && part.length > 2) {
-      return (
-        <code
-          key={idx}
-          className="font-mono-tech text-[12.5px] px-1.5 py-0.5 rounded"
-          style={{
-            backgroundColor: 'var(--bg-surface-2)',
-            border: '1px solid var(--border-subtle)',
-            color: 'var(--ink-primary)',
-          }}
-        >
-          {part.slice(1, -1)}
-        </code>
-      );
-    }
-
-    return <span key={idx}>{part}</span>;
-  });
-}
-
-function parseTableRow(line: string): string[] {
-  const cleaned = line.trim().replace(/^\|/, '').replace(/\|$/, '');
-  return cleaned.split('|').map((cell) => cell.trim());
-}
-
-function isTableSeparator(line: string): boolean {
-  const trimmed = line.trim();
-  return /^\|?(\s*:?-{2,}:?\s*\|)+\s*:?-{2,}:?\s*\|?$/.test(trimmed);
-}
-
-function FormattedAnswer({
-  text,
-  citations,
-  onClickCitation,
-}: {
-  text: string;
-  citations: Citation[];
-  onClickCitation: (index: number) => void;
-}) {
-  const lines = text.split('\n');
-  const elements: ReactNode[] = [];
-
-  for (let i = 0; i < lines.length; i += 1) {
-    const rawLine = lines[i];
-    const trimmed = rawLine.trim();
-
-    if (!trimmed) {
-      elements.push(<div key={`sp-${i}`} className="h-1" />);
-      continue;
-    }
-
-    // Markdown Table block: header row + separator row + 1+ body rows
-    if (trimmed.includes('|') && i + 1 < lines.length && isTableSeparator(lines[i + 1])) {
-      const headers = parseTableRow(trimmed);
-      const bodyRows: string[][] = [];
-      let j = i + 2;
-      while (j < lines.length && lines[j].trim().includes('|') && !isTableSeparator(lines[j])) {
-        bodyRows.push(parseTableRow(lines[j]));
-        j += 1;
-      }
-      elements.push(
-        <div
-          key={`tbl-${i}`}
-          className="my-3 overflow-x-auto rounded-xl"
-          style={{
-            border: '1px solid var(--border-subtle)',
-            backgroundColor: 'var(--bg-surface)',
-          }}
-        >
-          <table className="w-full text-left border-collapse text-[13.5px]">
-            <thead>
-              <tr
-                style={{
-                  backgroundColor: 'var(--bg-surface-2)',
-                  borderBottom: '1px solid var(--border-subtle)',
-                }}
-              >
-                {headers.map((h, hIdx) => (
-                  <th
-                    key={hIdx}
-                    className="px-3.5 py-2.5 font-semibold whitespace-nowrap"
-                    style={{ color: 'var(--ink-primary)' }}
-                  >
-                    {renderInline(h, citations, onClickCitation)}
-                  </th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {bodyRows.map((row, rIdx) => (
-                <tr
-                  key={rIdx}
-                  style={{
-                    borderBottom:
-                      rIdx < bodyRows.length - 1 ? '1px solid var(--border-subtle)' : 'none',
-                  }}
-                >
-                  {headers.map((_, cIdx) => (
-                    <td
-                      key={cIdx}
-                      className="px-3.5 py-2.5 align-top leading-relaxed"
-                      style={{ color: 'var(--ink-primary)' }}
-                    >
-                      {renderInline(row[cIdx] ?? '', citations, onClickCitation)}
-                    </td>
-                  ))}
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>,
-      );
-      i = j - 1;
-      continue;
-    }
-
-    if (trimmed.startsWith('### ')) {
-      elements.push(
-        <h4 key={`h4-${i}`} className="font-display text-base font-bold pt-2">
-          {renderInline(trimmed.slice(4), citations, onClickCitation)}
-        </h4>,
-      );
-      continue;
-    }
-
-    if (trimmed.startsWith('## ') || trimmed.startsWith('# ')) {
-      elements.push(
-        <h3 key={`h3-${i}`} className="font-display text-lg font-bold pt-2">
-          {renderInline(trimmed.replace(/^#{1,2}\s+/, ''), citations, onClickCitation)}
-        </h3>,
-      );
-      continue;
-    }
-
-    if (/^[-*•]\s+/.test(trimmed)) {
-      elements.push(
-        <div key={`ul-${i}`} className="flex items-start gap-2.5 pl-1">
-          <span
-            className="mt-[10px] w-1.5 h-1.5 rounded-full shrink-0"
-            style={{ backgroundColor: 'var(--accent)' }}
-          />
-          <p className="flex-1">
-            {renderInline(trimmed.replace(/^[-*•]\s+/, ''), citations, onClickCitation)}
-          </p>
-        </div>,
-      );
-      continue;
-    }
-
-    const orderedMatch = /^(\d+)\.\s+(.*)$/.exec(trimmed);
-    if (orderedMatch) {
-      elements.push(
-        <div key={`ol-${i}`} className="flex items-start gap-2.5 pl-1">
-          <span
-            className="font-mono-tech text-xs font-semibold mt-[4px] shrink-0"
-            style={{ color: 'var(--accent)' }}
-          >
-            {orderedMatch[1]}.
-          </span>
-          <p className="flex-1">{renderInline(orderedMatch[2], citations, onClickCitation)}</p>
-        </div>,
-      );
-      continue;
-    }
-
-    if (trimmed.startsWith('> ')) {
-      elements.push(
-        <blockquote
-          key={`bq-${i}`}
-          className="pl-3.5 py-1 text-[13.5px]"
-          style={{
-            borderLeft: '2.5px solid var(--accent)',
-            color: 'var(--ink-secondary)',
-          }}
-        >
-          {renderInline(trimmed.slice(2), citations, onClickCitation)}
-        </blockquote>,
-      );
-      continue;
-    }
-
-    elements.push(<p key={`p-${i}`}>{renderInline(rawLine, citations, onClickCitation)}</p>);
-  }
-
-  return (
-    <div className="space-y-2.5 text-[14.5px] leading-[1.72]" style={{ color: 'var(--ink-primary)' }}>
-      {elements}
-    </div>
-  );
-}
-
 export function ChatPage() {
+  const location = useLocation();
+  const navigate = useNavigate();
   const { user, preferences } = useAuth();
   const {
     documents,
@@ -355,9 +113,12 @@ export function ChatPage() {
   const [loadingTtsTurnId, setLoadingTtsTurnId] = useState<string | null>(null);
 
   const [mediaNotice, setMediaNotice] = useState<string | null>(null);
+  const [exportingPdfId, setExportingPdfId] = useState<string | null>(null);
 
   const bottomRef = useRef<HTMLDivElement>(null);
   const scopeRef = useRef<HTMLDivElement>(null);
+  const conversationRef = useRef<HTMLDivElement>(null);
+  const messageRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   const imageInputRef = useRef<HTMLInputElement>(null);
   const recorderRef = useRef<WavVoiceRecorder | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
@@ -372,6 +133,19 @@ export function ChatPage() {
   useEffect(() => {
     inputRef.current = input;
   }, [input]);
+
+  // Accept prefilled tutor prompt & document scope from SummarizePage "Study in Chat"
+  useEffect(() => {
+    const navState = location.state as { prefillQuery?: string; focusDocId?: string } | null;
+    if (!navState) return;
+    if (navState.focusDocId) {
+      setSelectedDocIds([navState.focusDocId]);
+    }
+    if (navState.prefillQuery) {
+      setInput(navState.prefillQuery);
+    }
+    navigate(location.pathname, { replace: true, state: null });
+  }, [location.pathname, location.state, navigate, setSelectedDocIds]);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -664,6 +438,41 @@ export function ChatPage() {
     }
   };
 
+  const handleExportMessagePdf = async (turnId: string) => {
+    const el = messageRefs.current.get(turnId);
+    if (!el || exportingPdfId) return;
+    setExportingPdfId(turnId);
+    setMediaNotice(null);
+    try {
+      await exportElementToPdf(el, {
+        filename: `docchat_answer_${new Date().toISOString().slice(0, 10)}.pdf`,
+        title: 'DocChat AI — Study Notes & Answer',
+        subtitle: `Exported on ${new Date().toLocaleString()}`,
+      });
+    } catch (err) {
+      setMediaNotice(err instanceof Error ? err.message : 'Unable to export PDF.');
+    } finally {
+      setExportingPdfId(null);
+    }
+  };
+
+  const handleExportConversationPdf = async () => {
+    if (!conversationRef.current || turns.length === 0 || exportingPdfId) return;
+    setExportingPdfId('conversation');
+    setMediaNotice(null);
+    try {
+      await exportElementToPdf(conversationRef.current, {
+        filename: `docchat_conversation_${new Date().toISOString().slice(0, 10)}.pdf`,
+        title: 'DocChat AI — Conversation Notes',
+        subtitle: `${turns.length} messages · Exported on ${new Date().toLocaleString()}`,
+      });
+    } catch (err) {
+      setMediaNotice(err instanceof Error ? err.message : 'Unable to export conversation PDF.');
+    } finally {
+      setExportingPdfId(null);
+    }
+  };
+
   const scopeLabel =
     selectedDocIds.length === 0
       ? documents.length > 0
@@ -792,20 +601,44 @@ export function ChatPage() {
             )}
 
             {turns.length > 0 && (
-              <button
-                type="button"
-                disabled={isStreaming}
-                onClick={startNewChat}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-colors disabled:opacity-40 cursor-pointer"
-                style={{
-                  backgroundColor: 'var(--bg-surface-2)',
-                  border: '1px solid var(--border-subtle)',
-                  color: 'var(--ink-secondary)',
-                }}
-              >
-                <RotateCcw className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">Clear</span>
-              </button>
+              <>
+                <button
+                  type="button"
+                  disabled={isStreaming || exportingPdfId !== null}
+                  onClick={handleExportConversationPdf}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-colors disabled:opacity-40 cursor-pointer"
+                  style={{
+                    backgroundColor: 'var(--bg-surface-2)',
+                    border: '1px solid var(--border-subtle)',
+                    color: 'var(--ink-primary)',
+                  }}
+                  title="Download entire conversation as PDF (including diagrams)"
+                >
+                  {exportingPdfId === 'conversation' ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" style={{ color: 'var(--accent)' }} />
+                  ) : (
+                    <FileDown className="w-3.5 h-3.5" style={{ color: 'var(--accent)' }} />
+                  )}
+                  <span className="hidden sm:inline">
+                    {exportingPdfId === 'conversation' ? 'Exporting...' : 'Export PDF'}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={isStreaming}
+                  onClick={startNewChat}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-colors disabled:opacity-40 cursor-pointer"
+                  style={{
+                    backgroundColor: 'var(--bg-surface-2)',
+                    border: '1px solid var(--border-subtle)',
+                    color: 'var(--ink-secondary)',
+                  }}
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">Clear</span>
+                </button>
+              </>
             )}
           </div>
         </div>
@@ -890,7 +723,7 @@ export function ChatPage() {
               )}
             </div>
           ) : (
-            <div className="max-w-3xl mx-auto space-y-6 pb-4">
+            <div ref={conversationRef} className="max-w-3xl mx-auto space-y-6 pb-4">
               {turns.map((turn) => {
                 const isSpeaking = speakingTurnId === turn.id;
                 const isLoadingSpeech = loadingTtsTurnId === turn.id;
@@ -942,6 +775,13 @@ export function ChatPage() {
                 return (
                   <div
                     key={turn.id}
+                    ref={(el) => {
+                      if (el) {
+                        messageRefs.current.set(turn.id, el);
+                      } else {
+                        messageRefs.current.delete(turn.id);
+                      }
+                    }}
                     onClick={(e) =>
                       handleCardClickToSpeak(e, turn.id, turn.content, turn.isStreaming)
                     }
@@ -954,7 +794,7 @@ export function ChatPage() {
                     }}
                   >
                     {turn.content ? (
-                      <FormattedAnswer
+                      <RichMarkdown
                         text={turn.content}
                         citations={citations}
                         onClickCitation={(idx) => openCitation(citations, idx)}
@@ -1026,7 +866,31 @@ export function ChatPage() {
                           })}
                         </div>
 
-                        <div className="flex items-center gap-1 ml-auto">
+                        <div className="flex items-center gap-1 ml-auto" data-export-hide="true">
+                          <button
+                            type="button"
+                            disabled={exportingPdfId !== null}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleExportMessagePdf(turn.id);
+                            }}
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium transition-colors disabled:opacity-40 cursor-pointer"
+                            style={{ color: 'var(--ink-muted)' }}
+                            title="Download this answer as PDF (including diagrams)"
+                          >
+                            {exportingPdfId === turn.id ? (
+                              <>
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" style={{ color: 'var(--accent)' }} />
+                                <span>PDF...</span>
+                              </>
+                            ) : (
+                              <>
+                                <FileDown className="w-3.5 h-3.5" style={{ color: 'var(--accent)' }} />
+                                <span>PDF</span>
+                              </>
+                            )}
+                          </button>
+
                           <button
                             type="button"
                             onClick={() => handleSpeakMessage(turn.id, turn.content)}

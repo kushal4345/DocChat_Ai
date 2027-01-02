@@ -7,7 +7,7 @@
 export type ChunkingStrategy = 'parent_child' | 'recursive' | 'semantic' | 'fixed';
 export type RetrievalMode = 'hybrid' | 'dense' | 'sparse';
 export type RerankerBackend = 'flashrank' | 'llm' | 'lexical' | 'none';
-export type SummarizationMode = 'map_reduce' | 'refine' | 'query_focused';
+export type SummarizationMode = 'map_reduce' | 'refine' | 'query_focused' | 'study_roadmap';
 export type RouteType =
   | 'direct_answer'
   | 'simple_rag'
@@ -288,6 +288,7 @@ export interface SummarizeResponse {
   executive_summary: string;
   key_takeaways: string[];
   section_summaries: SectionSummary[];
+  mermaid_diagram?: string | null;
   markdown_report: string;
   chunks_processed: number;
   total_tokens_processed: number;

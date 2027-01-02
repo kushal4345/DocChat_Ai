@@ -69,6 +69,7 @@ class SummarizationMode(StrEnum):
     MAP_REDUCE = "map_reduce"  # Parallel map per section -> hierarchical reduce
     REFINE = "refine"  # Sequential rolling refinement for narrative continuity
     QUERY_FOCUSED = "query_focused"  # Retrieval-filtered synthesis for a specific focus
+    STUDY_ROADMAP = "study_roadmap"  # Structured learning roadmap + Mermaid diagram for books/guides
 
 
 class RouteType(StrEnum):
@@ -366,6 +367,7 @@ class SummarizeResponse(BaseModel):
     executive_summary: str
     key_takeaways: list[str] = Field(default_factory=list)
     section_summaries: list[SectionSummary] = Field(default_factory=list)
+    mermaid_diagram: str | None = None
     markdown_report: str
     chunks_processed: int
     total_tokens_processed: int
