@@ -244,6 +244,12 @@ class Settings(BaseSettings):
         path.mkdir(parents=True, exist_ok=True)
         return path
 
+    @property
+    def generated_media_dir(self) -> Path:
+        path = self.resolved_data_dir / "generated_media"
+        path.mkdir(parents=True, exist_ok=True)
+        return path
+
 
 @lru_cache(maxsize=1)
 def get_settings() -> Settings:

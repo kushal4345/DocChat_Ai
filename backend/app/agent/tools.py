@@ -34,7 +34,7 @@ from app.models.schemas import (
 )
 from app.retrieval.hybrid_search import HybridRetriever
 from app.retrieval.reranker import RerankerService
-from app.retrieval.web_search import WebSearchService
+from app.retrieval.web_search import WebSearchService, extract_urls_from_text
 from app.storage.relational_base import RelationalStore
 from app.summarization.engine import SummarizationEngine
 
@@ -177,3 +177,43 @@ class AgentToolbelt:
         if queries:
             return await self._web_search.search_many(queries=queries, max_results=max_results)
         return await self._web_search.search(query=query or "", max_results=max_results)
+
+    async def extract_urls_from_documents(
+        self,
+        documents: list[DocumentRecord],
+        *,
+        max_urls: int = 8,
+    ) -> list[str]:
+        """Tool 7a: Scan parent chunks of active documents to uncover all clickable/embedded URLs."""
+        urls: list[str] = []
+        seen: set[str] = set()
+        for doc in documents[:4]:
+            parents = await self._db.get_document_parent_chunks(doc.doc_id)
+            for p in parents[:12]:
+                for u in extract_urls_from_text(p.text, max_urls=max_urls):
+                    if u not in seen:
+                        seen.add(u)
+                        urls.append(u)
+                        if len(urls) >= max_urls:
+                            return urls
+        return urls
+
+    async def scrape_urls(
+        self,
+        urls: list[str],
+        *,
+        query: str = "",
+        max_urls: int = 6,
+    ) -> tuple[list[RetrievedChunk], dict[str, Any]]:
+        """Tool 7b: Visit & scrape live URLs (portfolio, deployed apps, GitHub, socials) safely."""
+        if self._web_search is None:
+            return [], {
+                "backend": "disabled",
+                "urls_requested": 0,
+                "scraped_count": 0,
+                "failed_urls": [],
+                "domains": [],
+                "cache_hit": False,
+                "neutralized_count": 0,
+            }
+        return await self._web_search.scrape_urls(urls, query=query, max_urls=max_urls)

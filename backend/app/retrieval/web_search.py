@@ -62,9 +62,26 @@ logger = get_logger(__name__)
 RawWebFetcher = Callable[[str, int], Awaitable[list[dict[str, Any]]]]
 RawPageFetcher = Callable[[str], Awaitable[str | None]]
 
-_MAX_SCRAPE_BYTES = 400_000
-_MAX_SCRAPED_CHARS = 2400
+_MAX_SCRAPE_BYTES = 450_000
+_MAX_SCRAPED_CHARS = 3200
 _WORD_RE = re.compile(r"[a-z0-9]{3,}")
+_FULL_URL_RE = re.compile(r"https?://[^\s<>\"'\)\]\},;]+", re.IGNORECASE)
+_BARE_LINK_RE = re.compile(
+    r"(?<![/@\w])("
+    r"(?:www\.)?(?:github\.com|linkedin\.com|x\.com|twitter\.com|medium\.com|dev\.to|kaggle\.com|leetcode\.com|huggingface\.co|behance\.net|dribbble\.com)/[^\s<>\"'\)\]\},;]+"
+    r"|(?:[a-zA-Z0-9-]+\.)+(?:vercel\.app|onrender\.com|netlify\.app|github\.io|railway\.app|pages\.dev|fly\.dev|herokuapp\.com|sslip\.io|streamlit\.app|web\.app|firebaseapp\.com)(?:/[^\s<>\"'\)\]\},;]*)?"
+    r")",
+    re.IGNORECASE,
+)
+_SKIP_URL_EXTS = (
+    ".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".ico", ".css", ".js",
+    ".woff", ".woff2", ".ttf", ".mp4", ".mp3", ".zip", ".gz", ".tar",
+)
+_GITHUB_PROFILE_RE = re.compile(r"^https?://(?:www\.)?github\.com/([A-Za-z0-9_.-]+)/?$", re.IGNORECASE)
+_GITHUB_REPO_RE = re.compile(
+    r"^https?://(?:www\.)?github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)(?:/.*)?$",
+    re.IGNORECASE,
+)
 _BLOCKED_HOST_SUFFIXES = (".local", ".internal", ".localhost", ".lan", ".home")
 _SCRAPE_HEADERS = {
     "User-Agent": (
@@ -147,6 +164,82 @@ def _extract_domain(url: str) -> str:
         return host[4:] if host.startswith("www.") else (host or "web")
     except Exception:
         return "web"
+
+
+def extract_urls_from_text(text: str, *, max_urls: int = 12) -> list[str]:
+    """
+    Extract deduplicated public HTTP(S) URLs AND bare profile / deployed-app URLs
+    (e.g. `github.com/user`, `linkedin.com/in/name`, `myapp.vercel.app`, `app.onrender.com`)
+    from user prompts or uploaded resumes/documents.
+    """
+    if not text:
+        return []
+
+    raw_candidates: list[str] = []
+    for m in _FULL_URL_RE.finditer(text):
+        raw_candidates.append(m.group(0))
+    for m in _BARE_LINK_RE.finditer(text):
+        candidate = m.group(1)
+        if not candidate.lower().startswith(("http://", "https://")):
+            candidate = f"https://{candidate}"
+        raw_candidates.append(candidate)
+
+    cleaned: list[str] = []
+    seen_norm: set[str] = set()
+    for raw in raw_candidates:
+        url = raw.rstrip(".,;:!?)\"'`]>")
+        if not _is_safe_http_url(url):
+            continue
+        parsed = urlparse(url)
+        host = (parsed.hostname or "").lower()
+        if not host or "." not in host:
+            continue
+        path_lower = (parsed.path or "").lower()
+        if any(path_lower.endswith(ext) for ext in _SKIP_URL_EXTS):
+            continue
+        # Skip email-like or placeholder example domains unless explicitly real
+        if host in ("w3.org", "www.w3.org", "schemas.openxmlformats.org", "purl.org"):
+            continue
+        norm = f"{parsed.scheme.lower()}://{host}{parsed.path.rstrip('/')}"
+        if parsed.query:
+            norm += f"?{parsed.query}"
+        if norm in seen_norm:
+            continue
+        seen_norm.add(norm)
+        cleaned.append(url)
+        if len(cleaned) >= max_urls:
+            break
+    return cleaned
+
+
+def _extract_html_title_and_meta(html: str) -> tuple[str, list[str]]:
+    """Extract page title, meta/OpenGraph summaries, and JSON-LD snippets (crucial for JS SPAs!)."""
+    if not html or "<" not in html:
+        return "", []
+    soup = BeautifulSoup(html, "html.parser")
+    title = ""
+    if soup.title and soup.title.string:
+        title = " ".join(soup.title.string.split())[:160]
+
+    meta_lines: list[str] = []
+    for attr_name in ("description", "og:title", "og:description", "twitter:description", "keywords"):
+        tag = soup.find("meta", attrs={"name": attr_name}) or soup.find("meta", attrs={"property": attr_name})
+        if tag and tag.get("content"):
+            val = " ".join(str(tag["content"]).split()).strip()
+            if val and val not in meta_lines:
+                if attr_name == "og:title" and not title:
+                    title = val[:160]
+                else:
+                    meta_lines.append(f"{attr_name}: {val[:320]}")
+
+    # Extract JSON-LD structured profile / app metadata if present
+    for script in soup.find_all("script", attrs={"type": "application/ld+json"})[:3]:
+        txt = (script.string or "").strip()
+        if txt and len(txt) < 2500:
+            compact = " ".join(txt.split())
+            meta_lines.append(f"Structured Metadata: {compact[:600]}")
+
+    return title, meta_lines
 
 
 def extract_clean_page_text(
@@ -670,6 +763,271 @@ class WebSearchService:
                     encoding = resp.encoding or "utf-8"
                     return raw_bytes.decode(encoding, errors="ignore")
         return None
+
+    async def _scrape_github_url(self, url: str) -> dict[str, Any] | None:
+        """
+        Rich structured scraper for GitHub profile or repository URLs using
+        GitHub's public REST API (with optional GITHUB_TOKEN for higher limits).
+        """
+        headers = {
+            "Accept": "application/vnd.github+json",
+            "User-Agent": "DocChat-AI-LinkScraper/2.0",
+        }
+        if (self._settings.github_token or "").strip():
+            headers["Authorization"] = f"Bearer {self._settings.github_token.strip()}"
+
+        timeout = httpx.Timeout(8.0)
+        profile_m = _GITHUB_PROFILE_RE.match(url.strip())
+        if profile_m:
+            username = profile_m.group(1)
+            if username.lower() in {"features", "explore", "topics", "pricing", "about", "login", "orgs"}:
+                return None
+            async with httpx.AsyncClient(timeout=timeout, headers=headers) as client:
+                u_resp = await client.get(f"https://api.github.com/users/{username}")
+                if u_resp.status_code != 200:
+                    return None
+                u = u_resp.json()
+                r_resp = await client.get(
+                    f"https://api.github.com/users/{username}/repos",
+                    params={"sort": "updated", "per_page": 8},
+                )
+                repos = r_resp.json() if r_resp.status_code == 200 and isinstance(r_resp.json(), list) else []
+
+            lines = [
+                f"GitHub Profile: {u.get('name') or username} (@{username})",
+                f"Bio: {u.get('bio') or 'Not specified'}",
+                f"Location: {u.get('location') or 'N/A'} | Company: {u.get('company') or 'N/A'}",
+                f"Blog/Website: {u.get('blog') or 'N/A'}",
+                f"Public Repos: {u.get('public_repos', 0)} | Followers: {u.get('followers', 0)} | Following: {u.get('following', 0)}",
+            ]
+            if repos:
+                lines.append("\nTop / Recent Public Repositories:")
+                for repo in repos[:8]:
+                    if not isinstance(repo, dict):
+                        continue
+                    r_name = repo.get("name", "")
+                    r_lang = repo.get("language") or "Unknown"
+                    r_stars = repo.get("stargazers_count", 0)
+                    r_desc = (repo.get("description") or "No description").strip()
+                    r_home = (repo.get("homepage") or "").strip()
+                    r_url = repo.get("html_url", "")
+                    extra = f" | Live Demo: {r_home}" if r_home else ""
+                    lines.append(f"- {r_name} ({r_lang}, ★{r_stars}): {r_desc}{extra} [{r_url}]")
+
+            body = "\n".join(lines)
+            return {
+                "title": f"GitHub Profile — {u.get('name') or username} (@{username})",
+                "url": url,
+                "content": body[:900],
+                "full_text": body[:_MAX_SCRAPED_CHARS],
+                "scraped": True,
+                "score": 0.94,
+            }
+
+        repo_m = _GITHUB_REPO_RE.match(url.strip())
+        if repo_m:
+            owner, repo_name = repo_m.group(1), repo_m.group(2).removesuffix(".git")
+            if owner.lower() in {"features", "explore", "topics", "pricing", "about", "login", "orgs"}:
+                return None
+            async with httpx.AsyncClient(timeout=timeout, headers=headers) as client:
+                r_resp = await client.get(f"https://api.github.com/repos/{owner}/{repo_name}")
+                if r_resp.status_code != 200:
+                    return None
+                r = r_resp.json()
+                readme_text = ""
+                rm_resp = await client.get(
+                    f"https://api.github.com/repos/{owner}/{repo_name}/readme",
+                    headers={**headers, "Accept": "application/vnd.github.raw+json"},
+                )
+                if rm_resp.status_code == 200:
+                    readme_text = rm_resp.text.strip()[:2200]
+
+            topics = ", ".join(r.get("topics") or [])
+            lines = [
+                f"GitHub Repository: {owner}/{repo_name}",
+                f"Description: {r.get('description') or 'No description'}",
+                f"Primary Language: {r.get('language') or 'N/A'} | Stars: {r.get('stargazers_count', 0)} | Forks: {r.get('forks_count', 0)}",
+                f"Live Deployment / Homepage: {r.get('homepage') or 'None'}",
+            ]
+            if topics:
+                lines.append(f"Topics: {topics}")
+            if readme_text:
+                lines.append(f"\nREADME Excerpt:\n{readme_text}")
+            body = "\n".join(lines)
+            return {
+                "title": f"GitHub Repo — {owner}/{repo_name}",
+                "url": url,
+                "content": body[:900],
+                "full_text": body[:_MAX_SCRAPED_CHARS],
+                "scraped": True,
+                "score": 0.95,
+            }
+        return None
+
+    async def scrape_urls(
+        self,
+        urls: list[str],
+        *,
+        query: str = "",
+        max_urls: int = 6,
+    ) -> tuple[list[RetrievedChunk], dict[str, Any]]:
+        """
+        Directly visit & scrape a list of URLs (e.g., portfolio links, deployed apps,
+        GitHub profiles/repos, LinkedIn/social URLs extracted from a resume or chat message).
+        - SSRF-protected on every hop & cached in Redis (15 min TTL)
+        - Automatically uses GitHub REST API for github.com profile/repo links
+        - Extracts SPA metadata (OpenGraph / JSON-LD / meta description) when JS-heavy
+        - Falls back to targeted web search for login-walled social profiles (e.g. LinkedIn)
+        - Neutralizes any indirect prompt-injection patterns before returning chunks
+        """
+        deduped = list(dict.fromkeys(u.strip() for u in urls if _is_safe_http_url(u)))[:max_urls]
+        if not deduped:
+            return [], {
+                "backend": "direct_scrape",
+                "urls_requested": 0,
+                "scraped_count": 0,
+                "failed_urls": [],
+                "domains": [],
+                "cache_hit": False,
+                "neutralized_count": 0,
+            }
+
+        cache_sig = hashlib.sha256(
+            ("|".join(deduped) + f"::{query[:80]}").encode()
+        ).hexdigest()[:16]
+        cache_key = f"direct_scrape:{cache_sig}"
+        cached_items = await self._redis.get_web_results(cache_key)
+        if cached_items is not None:
+            chunks = [_to_retrieved_chunk(item, i) for i, item in enumerate(cached_items)]
+            return chunks, {
+                "backend": "direct_scrape",
+                "urls_requested": len(deduped),
+                "scraped_count": len(chunks),
+                "failed_urls": [],
+                "domains": [c.document_name for c in chunks],
+                "cache_hit": True,
+                "neutralized_count": sum(1 for it in cached_items if it.get("injection_neutralized")),
+            }
+
+        sem = asyncio.Semaphore(4)
+        failed_urls: list[str] = []
+
+        async def _visit_one(url: str, rank: int) -> dict[str, Any] | None:
+            async with sem:
+                try:
+                    # 1. Special rich handler for GitHub profiles & repos (when live)
+                    if (
+                        self._custom_page_fetcher is None
+                        and self.backend_name != "mock"
+                        and "github.com" in _extract_domain(url)
+                    ):
+                        gh_item = await self._scrape_github_url(url)
+                        if gh_item is not None:
+                            return sanitize_web_result(gh_item, rank)
+
+                    # 2. Direct SSRF-checked HTTP fetch (or custom test fetcher)
+                    html: str | None = None
+                    if self._custom_page_fetcher is not None:
+                        if not is_ssrf_safe_url(url, resolve_dns=False):
+                            failed_urls.append(url)
+                            return None
+                        html = await self._custom_page_fetcher(url)
+                    elif self.backend_name == "mock":
+                        if not is_ssrf_safe_url(url, resolve_dns=False):
+                            failed_urls.append(url)
+                            return None
+                        dom = _extract_domain(url)
+                        html = (
+                            f"<html><head><title>{dom} — Live Project Page</title>"
+                            f"<meta name='description' content='Live scraped content from {url}'></head>"
+                            f"<body><main><h1>{dom}</h1>"
+                            f"<p>Verified live webpage data scraped from {url}. "
+                            f"Contains deployed application details, projects, and profile information.</p>"
+                            f"</main></body></html>"
+                        )
+                    else:
+                        html = await self._fetch_page_html(url)
+
+                    if html:
+                        title, meta_lines = _extract_html_title_and_meta(html)
+                        body_text = extract_clean_page_text(
+                            html, query=query, max_chars=_MAX_SCRAPED_CHARS
+                        )
+                        parts: list[str] = []
+                        if meta_lines:
+                            parts.append("[Page Metadata]\n" + "\n".join(meta_lines))
+                        if body_text:
+                            parts.append("[Live Scraped Page Content]\n" + body_text)
+                        combined = "\n\n".join(parts).strip()
+                        if len(combined) >= 40:
+                            return sanitize_web_result(
+                                {
+                                    "title": title or f"Live Page — {_extract_domain(url)}",
+                                    "url": url,
+                                    "content": combined[:900],
+                                    "full_text": combined[:_MAX_SCRAPED_CHARS],
+                                    "scraped": True,
+                                    "score": max(0.70, 0.95 - rank * 0.04),
+                                },
+                                rank,
+                            )
+
+                    # 3. Graceful fallback for JS/login-walled social profiles (e.g. LinkedIn 999):
+                    #    Query search engine for public indexed info on that exact URL/profile!
+                    if self.backend_name not in ("mock", "custom"):
+                        search_chunks, _ = await self.search(
+                            f'"{url}"', max_results=2, scrape_pages=False
+                        )
+                        if not search_chunks:
+                            parsed = urlparse(url)
+                            slug = f"{_extract_domain(url)} {parsed.path.replace('/', ' ').strip()}"
+                            search_chunks, _ = await self.search(
+                                slug, max_results=2, scrape_pages=False
+                            )
+                        if search_chunks:
+                            top = search_chunks[0]
+                            return sanitize_web_result(
+                                {
+                                    "title": f"{top.section_title} (via public web index)",
+                                    "url": url,
+                                    "content": top.text,
+                                    "full_text": (
+                                        f"Note: Direct access to {url} was restricted (e.g., login wall), "
+                                        f"so publicly indexed profile data was retrieved:\n{top.context_text or top.text}"
+                                    ),
+                                    "scraped": True,
+                                    "score": 0.80,
+                                },
+                                rank,
+                            )
+
+                    failed_urls.append(url)
+                    return None
+                except Exception as exc:
+                    logger.debug("direct_url_scrape_failed", url=url[:120], error=str(exc))
+                    failed_urls.append(url)
+                    return None
+
+        visited = await asyncio.gather(*(_visit_one(u, i) for i, u in enumerate(deduped)))
+        sanitized_items = [item for item in visited if item is not None]
+
+        if sanitized_items:
+            await self._redis.set_web_results(
+                cache_key,
+                sanitized_items,
+                ttl_seconds=self._settings.web_search_cache_ttl_seconds,
+            )
+
+        chunks = [_to_retrieved_chunk(item, i) for i, item in enumerate(sanitized_items)]
+        return chunks, {
+            "backend": "direct_scrape",
+            "urls_requested": len(deduped),
+            "scraped_count": len(chunks),
+            "failed_urls": failed_urls,
+            "domains": [c.document_name for c in chunks],
+            "cache_hit": False,
+            "neutralized_count": sum(1 for it in sanitized_items if it.get("injection_neutralized")),
+        }
 
     async def _tavily_search(self, query: str, max_results: int) -> list[dict[str, Any]]:
         """Query Tavily AI Search API (purpose-built clean snippets for LLM RAG)."""

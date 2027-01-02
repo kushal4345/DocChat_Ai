@@ -76,8 +76,36 @@ def _infer_heading(text: str, fallback: str) -> str:
     return fallback
 
 
+def _extract_pdf_page_links(page) -> list[str]:
+    """Extract clickable HTTP(S) URI annotations embedded on a PDF page."""
+    urls: list[str] = []
+    seen: set[str] = set()
+    try:
+        annots = page.get("/Annots")
+        if not annots:
+            return urls
+        for annot_ref in annots:
+            try:
+                annot = annot_ref.get_object()
+                action = annot.get("/A")
+                if not action:
+                    continue
+                action_obj = action.get_object() if hasattr(action, "get_object") else action
+                uri = action_obj.get("/URI")
+                if uri:
+                    uri_str = str(uri).strip()
+                    if uri_str.lower().startswith(("http://", "https://")) and uri_str not in seen:
+                        seen.add(uri_str)
+                        urls.append(uri_str)
+            except Exception:
+                continue
+    except Exception:
+        pass
+    return urls
+
+
 def parse_pdf(file_bytes: bytes) -> list[ParsedPage]:
-    """Parse a PDF page-by-page using `pypdf`, tracking physical page numbers."""
+    """Parse a PDF page-by-page using `pypdf`, preserving physical pages & embedded hyperlinks."""
     reader = PdfReader(io.BytesIO(file_bytes))
     pages: list[ParsedPage] = []
     current_section = "Introduction"
@@ -85,6 +113,12 @@ def parse_pdf(file_bytes: bytes) -> list[ParsedPage]:
     for idx, page in enumerate(reader.pages, start=1):
         raw = page.extract_text() or ""
         cleaned = clean_extracted_text(raw)
+        embedded_links = _extract_pdf_page_links(page)
+        # Keep only embedded links not already verbatim inside the extracted text
+        extra_links = [u for u in embedded_links if u not in cleaned]
+        if extra_links:
+            link_footer = "\n\nEmbedded Links:\n" + "\n".join(f"- {u}" for u in extra_links[:25])
+            cleaned = (cleaned + link_footer).strip()
         if not cleaned:
             continue
         current_section = _infer_heading(cleaned, current_section)
@@ -132,8 +166,31 @@ def parse_docx(file_bytes: bytes) -> list[ParsedPage]:
         if rows:
             current_lines.append("\n".join(rows))
 
+    # Extract external hyperlink relationships from DOCX so clickable resume/doc links are never lost
+    docx_links: list[str] = []
+    try:
+        seen_links: set[str] = set()
+        for rel in doc.part.rels.values():
+            if "hyperlink" in str(getattr(rel, "reltype", "")).lower():
+                target = str(getattr(rel, "_target", "") or getattr(rel, "target_ref", "")).strip()
+                if target.lower().startswith(("http://", "https://")) and target not in seen_links:
+                    seen_links.add(target)
+                    docx_links.append(target)
+    except Exception:
+        pass
+
     if current_lines:
         sections.append((current_heading, current_lines))
+
+    if docx_links:
+        all_existing = "\n".join("\n".join(lines) for _, lines in sections)
+        extra_docx_links = [u for u in docx_links if u not in all_existing]
+        if extra_docx_links:
+            link_block = "Embedded Links:\n" + "\n".join(f"- {u}" for u in extra_docx_links[:30])
+            if sections:
+                sections[-1][1].append(link_block)
+            else:
+                sections.append(("Embedded Links", [link_block]))
 
     pages: list[ParsedPage] = []
     for idx, (heading, lines) in enumerate(sections, start=1):
@@ -196,6 +253,12 @@ def parse_html(file_bytes: bytes) -> list[ParsedPage]:
     current_lines: list[str] = []
 
     for elem in soup.find_all(["h1", "h2", "h3", "h4", "p", "li", "pre"]):
+        # Preserve clickable external anchor URLs alongside link text
+        for a in elem.find_all("a", href=True):
+            href = str(a["href"]).strip()
+            label = a.get_text(" ", strip=True)
+            if href.lower().startswith(("http://", "https://")) and href not in label:
+                a.replace_with(f"{label} ({href})" if label else href)
         txt = elem.get_text(" ", strip=True)
         if not txt:
             continue

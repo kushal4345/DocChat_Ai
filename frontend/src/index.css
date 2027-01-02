@@ -1,101 +1,103 @@
 @import "tailwindcss";
 
 /* ============================================================================
-   DOCCHAT AI — EXECUTIVE SLATE & DEEP TEAL DESIGN SYSTEM (LIGHT + DARK MODE)
-   Clean, restrained, enterprise-grade SaaS aesthetic inspired by Swiss
-   typography and modern financial/productivity software.
-   Zero generic purple/neon gradients. Zero visual clutter.
+   DOCCHAT AI — KYOTO ALABASTER & ELECTRIC VERMILION DESIGN SYSTEM
+   Warm Editorial Alabaster + Electric Vermilion + Ultramarine Cobalt (Light)
+   Warm Obsidian Espresso + Molten Coral-Vermilion + Luminous Cobalt (Dark)
+   Hand-crafted studio aesthetic inspired by Swiss editorial typography,
+   Dieter Rams hardware accents, and tactile museum paper — zero cliché
+   AI teal/purple gradients.
    ============================================================================ */
 
 :root,
 [data-theme="light"] {
-  --bg-canvas: #F8FAFC;
-  --bg-sidebar: #F1F5F9;
-  --bg-surface: #FFFFFF;
-  --bg-surface-2: #F8FAFC;
-  --bg-surface-hover: #F1F5F9;
-  --bg-input: #FFFFFF;
+  --bg-canvas: #F5F1E8;
+  --bg-sidebar: #ECE6DA;
+  --bg-surface: #FFFDF9;
+  --bg-surface-2: #F3EEE4;
+  --bg-surface-hover: #EAE2D4;
+  --bg-input: #FFFDF9;
 
-  --border-subtle: #E2E8F0;
-  --border-strong: #CBD5E1;
-  --border-accent: rgba(15, 118, 110, 0.30);
+  --border-subtle: #E3DBCC;
+  --border-strong: #CEC3B0;
+  --border-accent: rgba(216, 67, 31, 0.34);
 
-  --ink-primary: #0F172A;
-  --ink-secondary: #475569;
-  --ink-muted: #64748B;
-  --ink-faint: #94A3B8;
+  --ink-primary: #171412;
+  --ink-secondary: #524A42;
+  --ink-muted: #7C7267;
+  --ink-faint: #A89E92;
 
-  /* Signature Executive Teal (Light Mode) */
-  --accent: #0F766E;
-  --accent-hover: #0D5D56;
-  --accent-soft: rgba(15, 118, 110, 0.10);
-  --accent-ink: #FFFFFF;
+  /* Signature Electric Vermilion Signal (Light Mode) */
+  --accent: #D8431F;
+  --accent-hover: #B83516;
+  --accent-soft: rgba(216, 67, 31, 0.09);
+  --accent-ink: #FFFDF9;
 
-  /* Secondary Semantic Tones */
-  --info: #1D4ED8;
-  --info-soft: rgba(29, 78, 216, 0.09);
-  --info-border: rgba(29, 78, 216, 0.24);
+  /* Complementary Ultramarine Cobalt & Botanical Semantic Tones */
+  --info: #1E4FD6;
+  --info-soft: rgba(30, 79, 214, 0.09);
+  --info-border: rgba(30, 79, 214, 0.25);
 
-  --success: #059669;
-  --success-soft: rgba(5, 150, 105, 0.10);
-  --success-border: rgba(5, 150, 105, 0.28);
+  --success: #127A52;
+  --success-soft: rgba(18, 122, 82, 0.10);
+  --success-border: rgba(18, 122, 82, 0.28);
 
-  --warning: #B45309;
-  --warning-soft: rgba(180, 83, 9, 0.10);
-  --warning-border: rgba(180, 83, 9, 0.26);
+  --warning: #B5620A;
+  --warning-soft: rgba(181, 98, 10, 0.10);
+  --warning-border: rgba(181, 98, 10, 0.26);
 
-  --danger: #DC2626;
-  --danger-soft: rgba(220, 38, 38, 0.09);
-  --danger-border: rgba(220, 38, 38, 0.26);
+  --danger: #C82333;
+  --danger-soft: rgba(200, 35, 51, 0.09);
+  --danger-border: rgba(200, 35, 51, 0.26);
 
-  --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.05);
-  --shadow-card: 0 1px 3px rgba(15, 23, 42, 0.06), 0 8px 24px -12px rgba(15, 23, 42, 0.08);
-  --shadow-elevated: 0 4px 12px rgba(15, 23, 42, 0.08), 0 20px 40px -16px rgba(15, 23, 42, 0.14);
+  --shadow-sm: 0 1px 2px rgba(23, 20, 18, 0.05);
+  --shadow-card: 0 1px 2px rgba(23, 20, 18, 0.05), 0 10px 28px -14px rgba(23, 20, 18, 0.10);
+  --shadow-elevated: 0 6px 16px rgba(23, 20, 18, 0.08), 0 24px 48px -18px rgba(23, 20, 18, 0.16);
 }
 
 [data-theme="dark"] {
-  --bg-canvas: #090D16;
-  --bg-sidebar: #0D1320;
-  --bg-surface: #121A2A;
-  --bg-surface-2: #172135;
-  --bg-surface-hover: #1D2940;
-  --bg-input: #0F1726;
+  --bg-canvas: #0C0B0A;
+  --bg-sidebar: #11100E;
+  --bg-surface: #171513;
+  --bg-surface-2: #201D1A;
+  --bg-surface-hover: #2A2622;
+  --bg-input: #13110F;
 
-  --border-subtle: #1E293B;
-  --border-strong: #334155;
-  --border-accent: rgba(20, 184, 166, 0.36);
+  --border-subtle: rgba(244, 239, 230, 0.09);
+  --border-strong: rgba(244, 239, 230, 0.18);
+  --border-accent: rgba(242, 92, 56, 0.42);
 
-  --ink-primary: #F1F5F9;
-  --ink-secondary: #94A3B8;
-  --ink-muted: #64748B;
-  --ink-faint: #475569;
+  --ink-primary: #F4EFE6;
+  --ink-secondary: #B5ABA0;
+  --ink-muted: #82786E;
+  --ink-faint: #575049;
 
-  /* Signature Luminous Teal (Dark Mode) */
-  --accent: #14B8A6;
-  --accent-hover: #2DD4BF;
-  --accent-soft: rgba(20, 184, 166, 0.14);
-  --accent-ink: #042F2E;
+  /* Signature Molten Coral-Vermilion (Dark Mode) */
+  --accent: #F25C38;
+  --accent-hover: #FF7554;
+  --accent-soft: rgba(242, 92, 56, 0.14);
+  --accent-ink: #140906;
 
-  /* Secondary Semantic Tones */
-  --info: #60A5FA;
-  --info-soft: rgba(96, 165, 250, 0.13);
-  --info-border: rgba(96, 165, 250, 0.28);
+  /* Complementary Luminous Cobalt & Jade Semantic Tones */
+  --info: #6E9EFF;
+  --info-soft: rgba(110, 158, 255, 0.13);
+  --info-border: rgba(110, 158, 255, 0.28);
 
-  --success: #34D399;
-  --success-soft: rgba(52, 211, 153, 0.13);
-  --success-border: rgba(52, 211, 153, 0.28);
+  --success: #34C785;
+  --success-soft: rgba(52, 199, 133, 0.13);
+  --success-border: rgba(52, 199, 133, 0.28);
 
-  --warning: #FBBF24;
-  --warning-soft: rgba(251, 191, 36, 0.13);
-  --warning-border: rgba(251, 191, 36, 0.28);
+  --warning: #F5B73B;
+  --warning-soft: rgba(245, 183, 59, 0.13);
+  --warning-border: rgba(245, 183, 59, 0.28);
 
-  --danger: #F87171;
-  --danger-soft: rgba(248, 113, 113, 0.13);
-  --danger-border: rgba(248, 113, 113, 0.28);
+  --danger: #FF6B6B;
+  --danger-soft: rgba(255, 107, 107, 0.13);
+  --danger-border: rgba(255, 107, 107, 0.28);
 
-  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35);
-  --shadow-card: 0 1px 3px rgba(0, 0, 0, 0.40), 0 10px 28px -12px rgba(0, 0, 0, 0.55);
-  --shadow-elevated: 0 8px 24px rgba(0, 0, 0, 0.55), 0 24px 52px -16px rgba(0, 0, 0, 0.72);
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.42);
+  --shadow-card: inset 0 1px 0 rgba(255, 248, 236, 0.04), 0 2px 6px rgba(0, 0, 0, 0.42), 0 12px 30px -14px rgba(0, 0, 0, 0.65);
+  --shadow-elevated: inset 0 1px 0 rgba(255, 248, 236, 0.06), 0 10px 28px rgba(0, 0, 0, 0.60), 0 28px 56px -18px rgba(0, 0, 0, 0.78);
 }
 
 @layer base {
@@ -141,7 +143,7 @@
 }
 
 .font-display {
-  font-family: "Plus Jakarta Sans", "Inter", ui-sans-serif, system-ui, sans-serif;
+  font-family: "Bricolage Grotesque", "Plus Jakarta Sans", "Inter", ui-sans-serif, system-ui, sans-serif;
   letter-spacing: -0.025em;
 }
 
@@ -163,13 +165,13 @@
 }
 
 .auth-hero-bg {
-  background-color: #0B1320;
+  background-color: #100E0C;
   background-image:
-    radial-gradient(circle at 20% 15%, rgba(20, 184, 166, 0.22) 0%, transparent 48%),
-    radial-gradient(circle at 85% 85%, rgba(56, 189, 248, 0.14) 0%, transparent 45%),
-    linear-gradient(to right, rgba(148, 163, 184, 0.06) 1px, transparent 1px),
-    linear-gradient(to bottom, rgba(148, 163, 184, 0.06) 1px, transparent 1px);
-  background-size: 100% 100%, 100% 100%, 40px 40px, 40px 40px;
+    radial-gradient(circle at 18% 18%, rgba(242, 92, 56, 0.24) 0%, transparent 46%),
+    radial-gradient(circle at 86% 84%, rgba(110, 158, 255, 0.16) 0%, transparent 48%),
+    linear-gradient(to right, rgba(244, 239, 230, 0.05) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(244, 239, 230, 0.05) 1px, transparent 1px);
+  background-size: 100% 100%, 100% 100%, 42px 42px, 42px 42px;
 }
 
 @keyframes fadeSlideUp {

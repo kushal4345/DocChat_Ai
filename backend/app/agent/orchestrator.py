@@ -58,6 +58,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import re
 from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any
 
@@ -89,15 +90,30 @@ from app.models.schemas import (
 from app.providers.base import ImageInput, LLMProvider
 from app.retrieval.context_builder import ContextBuilder
 from app.retrieval.query_transform import QueryTransformer
+from app.retrieval.web_search import extract_urls_from_text
 from app.storage.relational_base import RelationalStore
 
 if TYPE_CHECKING:
     from app.mcp.hub import MCPHub
+    from app.providers.image_gen import VisualImageGenerator
 
 logger = get_logger(__name__)
 
 StepCallback = Callable[[AgentStep], Awaitable[None]]
 TokenCallback = Callable[[str], Awaitable[None]]
+
+_GENERATE_IMAGE_TAG_RE = re.compile(r"\[\[GENERATE_IMAGE:\s*(.+?)\s*\]\]", re.IGNORECASE | re.DOTALL)
+_IMAGE_INTENT_RE = re.compile(
+    r"\b(?:generate|create|draw|make|sketch|illustrate|render|show)\s+(?:me\s+)?(?:an?\s+)?"
+    r"(?:image|picture|illustration|visual|infographic|poster|artwork|graphic)\b",
+    re.IGNORECASE,
+)
+_LINK_SCRAPE_INTENT_RE = re.compile(
+    r"\b(?:scrape|scrap|crawl|visit|click|open|browse|fetch|follow|inspect|check|verify|audit)\b.*"
+    r"\b(?:link|links|url|urls|website|websites|site|sites|portfolio|deployed|live|project|projects|social|socials|linkedin|github|profile|profiles|demo|demos)\b"
+    r"|\b(?:link|links|portfolio|deployed|live\s+app|social\s+links|project\s+links)\b.*\b(?:resume|cv|document|pdf|file)\b",
+    re.IGNORECASE,
+)
 
 
 class AgenticRAGOrchestrator:
@@ -118,6 +134,7 @@ class AgenticRAGOrchestrator:
         self_rag_verifier: SelfRAGVerifier,
         context_builder: ContextBuilder,
         mcp_hub: MCPHub | None = None,
+        image_generator: VisualImageGenerator | None = None,
     ) -> None:
         self._settings = settings
         self._llm = llm
@@ -131,6 +148,78 @@ class AgenticRAGOrchestrator:
         self._verifier = self_rag_verifier
         self._context_builder = context_builder
         self._mcp_hub = mcp_hub
+        self._image_generator = image_generator
+
+    @staticmethod
+    def _wants_link_scraping(query: str) -> bool:
+        return bool(_LINK_SCRAPE_INTENT_RE.search(query or ""))
+
+    @staticmethod
+    def _wants_generated_image(query: str) -> bool:
+        return bool(_IMAGE_INTENT_RE.search(query or ""))
+
+    async def _resolve_generated_visuals(
+        self,
+        *,
+        answer: str,
+        query: str,
+        context_hint: str,
+        record_step,
+        on_token: TokenCallback | None = None,
+        already_streamed: bool = False,
+    ) -> str:
+        """
+        Resolve any `[[GENERATE_IMAGE: ...]]` tags emitted by the LLM (or auto-generate
+        a visual when the user explicitly asked for an image/illustration).
+        """
+        if self._image_generator is None:
+            return _GENERATE_IMAGE_TAG_RE.sub("", answer).strip()
+
+        matches = list(_GENERATE_IMAGE_TAG_RE.finditer(answer))[:2]
+        explicit_request = self._wants_generated_image(query)
+
+        if not matches and not explicit_request:
+            return answer
+
+        # Don't duplicate if the answer already includes a generated image or SVG block
+        if not matches and explicit_request and ("/api/v1/media/generated/" in answer or "```svg" in answer):
+            return answer
+
+        prompts: list[str] = [m.group(1).strip() for m in matches] if matches else [query[:300]]
+        with measure_ms() as vt:
+            visuals = await asyncio.gather(
+                *(
+                    self._image_generator.generate_visual(p, context_hint=context_hint)
+                    for p in prompts
+                )
+            )
+
+        updated = answer
+        if matches:
+            for m, vis in zip(matches, visuals, strict=False):
+                updated = updated.replace(m.group(0), f"\n\n{vis.to_markdown()}\n\n", 1)
+            # Strip any extra tags beyond the max 2 limit
+            updated = _GENERATE_IMAGE_TAG_RE.sub("", updated).strip()
+        elif visuals:
+            md_vis = visuals[0].to_markdown()
+            if md_vis:
+                updated = f"{updated}\n\n{md_vis}".strip()
+                if already_streamed and on_token is not None:
+                    await on_token(f"\n\n{md_vis}")
+
+        providers_used = ", ".join(sorted({v.provider for v in visuals}))
+        await record_step(
+            "image_gen",
+            "AI Visual Illustration Generated",
+            f"Rendered {len(visuals)} visual illustration(s) via {providers_used}.",
+            vt.duration_ms,
+            {
+                "count": len(visuals),
+                "providers": [v.provider for v in visuals],
+                "kinds": [v.kind for v in visuals],
+            },
+        )
+        return updated
 
     async def run(
         self,
@@ -228,9 +317,15 @@ class AgenticRAGOrchestrator:
             history = await self._db.get_chat_history(request.session_id, limit=8)
             query_embedding: list[float] | None = None
 
-            # Inspect optional MCP triggers cleanly BEFORE cache/routing so existing
-            # document-only RAG stays 100% untouched when no MCP target is active!
+            # Inspect optional MCP triggers AND direct pasted URLs cleanly BEFORE cache/routing
             query_github_refs = extract_github_urls(query)
+            query_direct_urls = [
+                u
+                for u in extract_urls_from_text(query, max_urls=6)
+                if not any(g.html_url.rstrip("/") == u.rstrip("/") for g in query_github_refs)
+            ]
+            wants_link_scrape = self._wants_link_scraping(query) or bool(query_direct_urls)
+            wants_image_gen = self._wants_generated_image(query)
             active_github_url = (config.github_repo_url or "").strip() or (
                 query_github_refs[0].html_url if query_github_refs else None
             )
@@ -269,6 +364,8 @@ class AgenticRAGOrchestrator:
                 and not image_inputs
                 and not force_mcp_tools
                 and not config.mcp_server_ids
+                and not wants_link_scrape
+                and not wants_image_gen
             ):
                 with measure_ms() as t:
                     cached, best_sim, query_embedding = await self._cache.lookup(
@@ -356,9 +453,29 @@ class AgenticRAGOrchestrator:
             )
 
             # -----------------------------------------------------------------
-            # ROUTE A: DIRECT_ANSWER (No document retrieval required — supports images!)
+            # ROUTE A: DIRECT_ANSWER (No document retrieval required — supports images, pasted URLs & AI visuals!)
             # -----------------------------------------------------------------
             if decision.route == RouteType.DIRECT_ANSWER:
+                # If the user pasted direct URL(s) (even with no documents uploaded), scrape them!
+                direct_scraped_chunks: list[RetrievedChunk] = []
+                if query_direct_urls:
+                    with measure_ms() as st:
+                        direct_scraped_chunks, sc_diag = await self._tools.scrape_urls(
+                            query_direct_urls,
+                            query=query,
+                            max_urls=5,
+                        )
+                    await record_step(
+                        "web_scrape",
+                        "Live Link Scraping",
+                        (
+                            f"Visited {sc_diag['scraped_count']}/{sc_diag['urls_requested']} link(s): "
+                            + (", ".join(sc_diag.get("domains") or []) or "none reachable")
+                        ),
+                        st.duration_ms,
+                        sc_diag,
+                    )
+
                 with measure_ms() as t:
                     hist_block = ""
                     if history:
@@ -368,12 +485,30 @@ class AgenticRAGOrchestrator:
                             + "\n".join(f"{m.role.upper()}: {m.content[:320]}" for m in recent)
                             + "\n\n"
                         )
+                    scraped_block = ""
+                    if direct_scraped_chunks:
+                        scraped_block = (
+                            "=== LIVE SCRAPED WEBPAGE SOURCES ===\n"
+                            + "\n\n".join(
+                                f"[SOURCE {idx}] Web: {c.section_title} ({c.source_url})\n{c.context_text or c.text}"
+                                for idx, c in enumerate(direct_scraped_chunks, start=1)
+                            )
+                            + "\n\n"
+                        )
                     direct_prompt = (
+                        f"{scraped_block}"
                         f"{hist_block}"
                         f"Indexed documents count: {len(documents)}.\n"
                         f"Attached images: {len(image_inputs)}.\n"
                         f"User message: {query}\n"
-                        "Respond clearly, accurately, and helpfully as DocChat AI."
+                        "Respond clearly, accurately, and engagingly as DocChat AI. "
+                        "Use interactive ```quiz JSON blocks for quizzes, ```mermaid for flowcharts/diagrams, "
+                        "and [[GENERATE_IMAGE: vivid description]] if the user asks for an illustrated image."
+                        + (
+                            " Cite facts from the scraped webpage sources above using [1], [2], etc."
+                            if direct_scraped_chunks
+                            else ""
+                        )
                         + (
                             " Carefully inspect every attached image and describe/extract all relevant details."
                             if image_inputs
@@ -383,10 +518,12 @@ class AgenticRAGOrchestrator:
                     answer, pt, ct, ctok = await self._generate_with_optional_stream(
                         prompt=direct_prompt,
                         system_prompt=(
-                            "You are DocChat AI, a helpful multimodal document & vision assistant."
+                            GROUNDED_RAG_SYSTEM_PROMPT
+                            if (direct_scraped_chunks or wants_image_gen)
+                            else "You are DocChat AI, a sharp, creative, multimodal document & study assistant."
                         ),
                         images=image_inputs or None,
-                        on_token=on_token,
+                        on_token=on_token if not wants_image_gen else None,
                     )
                     prompt_tokens += pt
                     completion_tokens += ct
@@ -402,6 +539,24 @@ class AgenticRAGOrchestrator:
                     ),
                     t.duration_ms,
                 )
+
+                answer = await self._resolve_generated_visuals(
+                    answer=answer,
+                    query=query,
+                    context_hint=answer[:600],
+                    record_step=record_step,
+                    on_token=on_token,
+                    already_streamed=not wants_image_gen,
+                )
+                if wants_image_gen and on_token is not None:
+                    await on_token(answer)
+
+                direct_citations: list[Citation] = []
+                if direct_scraped_chunks:
+                    answer, direct_citations, _ = sanitize_and_build_citations(
+                        answer, direct_scraped_chunks
+                    )
+
                 return await self._finalize(
                     request=request,
                     query=query,
@@ -409,7 +564,7 @@ class AgenticRAGOrchestrator:
                     route=decision.route,
                     rewritten_query=None,
                     sub_queries=[],
-                    citations=[],
+                    citations=direct_citations,
                     trace=steps,
                     verification=None,
                     total_latency_ms=total_timer.duration_ms,
@@ -876,6 +1031,68 @@ class AgenticRAGOrchestrator:
                     )
 
             # -----------------------------------------------------------------
+            # STEP 5d: LIVE DOCUMENT & MESSAGE LINK SCRAPING (Resumes, Portfolios, Deployed Apps!)
+            # Automatically follows & scrapes URLs pasted in the query OR embedded inside
+            # uploaded documents when the user asks to inspect/visit/scrape links, projects,
+            # portfolios, or social profiles (OR when Web Search is ON and chunks have URLs).
+            # -----------------------------------------------------------------
+            urls_to_scrape: list[str] = list(query_direct_urls)
+            if wants_link_scrape and active_docs:
+                doc_urls = await self._tools.extract_urls_from_documents(
+                    active_docs, max_urls=8
+                )
+                urls_to_scrape.extend(doc_urls)
+            elif config.enable_web_search and selected_chunks:
+                for ch in selected_chunks:
+                    if ch.source_type != "web":
+                        urls_to_scrape.extend(extract_urls_from_text(ch.text, max_urls=4))
+
+            # Deduplicate and skip URLs already present as scraped web chunks
+            existing_web_urls = {
+                (c.source_url or "").rstrip("/") for c in selected_chunks if c.source_type == "web"
+            }
+            deduped_scrape_urls: list[str] = []
+            seen_scrape: set[str] = set()
+            for u in urls_to_scrape:
+                norm_u = u.rstrip("/")
+                if norm_u in existing_web_urls or norm_u in seen_scrape:
+                    continue
+                seen_scrape.add(norm_u)
+                deduped_scrape_urls.append(u)
+                if len(deduped_scrape_urls) >= 6:
+                    break
+
+            if deduped_scrape_urls:
+                with measure_ms() as st:
+                    scraped_chunks, scrape_diag = await self._tools.scrape_urls(
+                        deduped_scrape_urls,
+                        query=transformed.standalone_query,
+                        max_urls=6,
+                    )
+                if scraped_chunks:
+                    local_docs_only = [c for c in selected_chunks if c.source_type != "web"]
+                    existing_web_only = [c for c in selected_chunks if c.source_type == "web"]
+                    selected_chunks = self._interleave_doc_and_web(
+                        local_docs_only, [*scraped_chunks, *existing_web_only]
+                    )
+                await record_step(
+                    "web_scrape",
+                    "Live Link Scraping",
+                    (
+                        f"Followed & scraped {scrape_diag['scraped_count']}/{scrape_diag['urls_requested']} "
+                        f"live link(s)"
+                        + (
+                            f" ({', '.join(scrape_diag['domains'][:4])})"
+                            if scrape_diag.get("domains")
+                            else ""
+                        )
+                        + (" [Redis Cache HIT]" if scrape_diag.get("cache_hit") else "")
+                    ),
+                    st.duration_ms,
+                    scrape_diag,
+                )
+
+            # -----------------------------------------------------------------
             # STEP 6: Context Engineering (Parent Expansion + Reorder + Budget)
             # -----------------------------------------------------------------
             with measure_ms() as t:
@@ -1140,10 +1357,32 @@ class AgenticRAGOrchestrator:
                 )
 
                 # Emit verified answer tokens to streaming client cleanly
-                if on_token:
+                if on_token and not wants_image_gen and "[[GENERATE_IMAGE:" not in final_answer:
                     words = final_answer.split(" ")
                     for i, w in enumerate(words):
                         await on_token(w + (" " if i < len(words) - 1 else ""))
+
+            # Resolve any [[GENERATE_IMAGE: ...]] markers (or explicit image requests)
+            already_streamed_rag = (
+                not config.enable_self_rag
+                or bool(image_inputs)
+                or (
+                    not wants_image_gen
+                    and "[[GENERATE_IMAGE:" not in final_answer
+                )
+            )
+            final_answer = await self._resolve_generated_visuals(
+                answer=final_answer,
+                query=query,
+                context_hint=formatted_context[:800],
+                record_step=record_step,
+                on_token=on_token,
+                already_streamed=already_streamed_rag,
+            )
+            if on_token and not already_streamed_rag:
+                words = final_answer.split(" ")
+                for i, w in enumerate(words):
+                    await on_token(w + (" " if i < len(words) - 1 else ""))
 
             # Validate & align `[1]`, `[2]` citations
             cleaned_answer, citations, cite_acc = sanitize_and_build_citations(

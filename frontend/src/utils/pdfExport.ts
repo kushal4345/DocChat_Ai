@@ -46,25 +46,28 @@ export async function exportElementToPdf(
   wrapper.setAttribute('data-theme', 'light');
 
   // Force crisp light-mode CSS custom properties inside the export sheet so dark-mode
-  // sessions still produce a clean, printer-friendly white PDF!
+  // sessions still produce a clean, printer-friendly editorial PDF!
   wrapper.style.setProperty('--bg-surface', '#ffffff');
-  wrapper.style.setProperty('--bg-surface-2', '#f8fafc');
+  wrapper.style.setProperty('--bg-surface-2', '#f7f4ee');
   wrapper.style.setProperty('--bg-input', '#ffffff');
-  wrapper.style.setProperty('--ink-primary', '#0f172a');
-  wrapper.style.setProperty('--ink-secondary', '#334155');
-  wrapper.style.setProperty('--ink-muted', '#64748b');
-  wrapper.style.setProperty('--border-subtle', '#e2e8f0');
-  wrapper.style.setProperty('--border-strong', '#cbd5e1');
-  wrapper.style.setProperty('--accent', '#0d9488');
-  wrapper.style.setProperty('--accent-soft', '#f0fdfa');
-  wrapper.style.setProperty('--border-accent', '#99f6e4');
-  wrapper.style.setProperty('--info', '#0284c7');
-  wrapper.style.setProperty('--info-soft', '#f0f9ff');
-  wrapper.style.setProperty('--info-border', '#bae6fd');
+  wrapper.style.setProperty('--ink-primary', '#171412');
+  wrapper.style.setProperty('--ink-secondary', '#524a42');
+  wrapper.style.setProperty('--ink-muted', '#7c7267');
+  wrapper.style.setProperty('--border-subtle', '#e3dbcc');
+  wrapper.style.setProperty('--border-strong', '#cec3b0');
+  wrapper.style.setProperty('--accent', '#d8431f');
+  wrapper.style.setProperty('--accent-soft', '#fdf1ee');
+  wrapper.style.setProperty('--border-accent', '#f4c5b8');
+  wrapper.style.setProperty('--info', '#1e4fd6');
+  wrapper.style.setProperty('--info-soft', '#eef3fe');
+  wrapper.style.setProperty('--info-border', '#bfd2fb');
+  wrapper.style.setProperty('--success', '#127a52');
+  wrapper.style.setProperty('--success-soft', '#edf8f3');
+  wrapper.style.setProperty('--success-border', '#a7dfc7');
 
   // Publication Header
   const header = document.createElement('div');
-  header.style.borderBottom = '2px solid #0d9488';
+  header.style.borderBottom = '2px solid #d8431f';
   header.style.paddingBottom = '14px';
   header.style.marginBottom = '22px';
   header.style.display = 'flex';
@@ -78,7 +81,7 @@ export async function exportElementToPdf(
   brand.style.fontSize = '10px';
   brand.style.fontWeight = '700';
   brand.style.letterSpacing = '0.12em';
-  brand.style.color = '#0d9488';
+  brand.style.color = '#d8431f';
   brand.style.marginBottom = '4px';
 
   const h1 = document.createElement('div');
@@ -116,9 +119,14 @@ export async function exportElementToPdf(
   // Clone content & remove UI-only buttons/toolbars marked `data-export-hide="true"`
   const clone = sourceEl.cloneNode(true) as HTMLElement;
   clone.querySelectorAll('[data-export-hide="true"]').forEach((node) => node.remove());
+  // Auto-expand collapsible <details> Answer Keys so they are readable inside exported PDFs
+  clone.querySelectorAll('[data-details-body="true"]').forEach((node) => {
+    node.classList.remove('hidden');
+    (node as HTMLElement).style.display = 'block';
+  });
   clone.style.maxHeight = 'none';
   clone.style.overflow = 'visible';
-  clone.style.color = '#0f172a';
+  clone.style.color = '#171412';
 
   // Ensure any Mermaid SVGs scale cleanly inside the 710px printable width
   clone.querySelectorAll('svg').forEach((svg) => {

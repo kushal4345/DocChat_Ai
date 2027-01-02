@@ -50,6 +50,10 @@ function friendlyStatusFromStep(step: AgentStep): string {
   switch (step.stage) {
     case 'web_search':
       return 'Searching the web...';
+    case 'web_scrape':
+      return 'Visiting & scraping live links...';
+    case 'image_gen':
+      return 'Generating visual illustration...';
     case 'mcp_tool':
       return step.title ? `${step.title}...` : 'Querying connected MCP server...';
     case 'summarize':

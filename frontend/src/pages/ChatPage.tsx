@@ -58,10 +58,10 @@ function readFileAsDataUrl(file: File): Promise<string> {
 }
 
 const STARTER_PROMPTS = [
-  'Create a structured step-by-step study roadmap with a visual diagram for my uploaded book.',
-  'Explain the core architecture or workflow in my documents with a Mermaid diagram.',
-  'Compare the key concepts across my uploaded files in a structured table.',
-  'Teach me the first core topic from my document step-by-step with examples.',
+  'Create a step-by-step study roadmap with a visual diagram for my uploaded book.',
+  'Visit and scrape all project, GitHub, portfolio, and social links in my resume.',
+  'Give me an interactive quiz on the key concepts with instant answer checking.',
+  'Generate an educational visual illustration explaining the core architecture.',
 ];
 
 function getGreeting(): string {
@@ -257,8 +257,8 @@ export function ChatPage() {
   ) => {
     if (streaming || !text.trim()) return;
     const target = e.target as HTMLElement | null;
-    // Never hijack clicks on citations, copy buttons, links, or text highlight selections
-    if (target?.closest('button, a, input, textarea')) return;
+    // Never hijack clicks on citations, buttons, accordions, quizzes, diagrams, images, links, or text selections
+    if (target?.closest('button, a, input, textarea, figure, svg, pre, [data-details-accordion="true"]')) return;
     const selection = window.getSelection()?.toString().trim();
     if (selection) return;
     handleSpeakMessage(turnId, text);

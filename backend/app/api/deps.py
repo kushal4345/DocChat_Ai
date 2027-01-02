@@ -50,6 +50,7 @@ from app.providers.factory import (
     create_fast_llm_provider,
     create_llm_provider,
 )
+from app.providers.image_gen import VisualImageGenerator
 from app.providers.sarvam_speech import SarvamSpeechService
 from app.retrieval.context_builder import ContextBuilder
 from app.retrieval.hybrid_search import HybridRetriever
@@ -86,6 +87,7 @@ class ServiceContainer:
     semantic_cache: SemanticCache
     summarizer: SummarizationEngine
     orchestrator: AgenticRAGOrchestrator
+    image_generator: VisualImageGenerator
     speech: SarvamSpeechService
     github_client: GitHubRepoClient
     mcp_hub: MCPHub
@@ -231,6 +233,7 @@ def build_service_container(settings: Settings) -> ServiceContainer:
         mcp_hub=mcp_hub,
         fast_llm=fast_llm,
     )
+    image_generator = VisualImageGenerator(settings=settings, llm=llm)
     orchestrator = AgenticRAGOrchestrator(
         settings=settings,
         llm=llm,
@@ -244,6 +247,7 @@ def build_service_container(settings: Settings) -> ServiceContainer:
         self_rag_verifier=SelfRAGVerifier(llm),
         context_builder=context_builder,
         mcp_hub=mcp_hub,
+        image_generator=image_generator,
     )
     speech = SarvamSpeechService(settings=settings)
     evaluator = RAGEvaluator(orchestrator=orchestrator, llm=llm)
@@ -267,6 +271,7 @@ def build_service_container(settings: Settings) -> ServiceContainer:
         semantic_cache=semantic_cache,
         summarizer=summarizer,
         orchestrator=orchestrator,
+        image_generator=image_generator,
         speech=speech,
         github_client=github_client,
         mcp_hub=mcp_hub,
